@@ -350,13 +350,6 @@ void BossDataSet::initMemoryAddresses() {
     lotFlagsPending_ = true;
 }
 
-// ItemLotParam row (game v1.16 layout, row size 174): getItemFlagId at 0x80 — the flag
-// the game writes when any item of the lot is granted; lotItemId01..08 at 0x00..0x1C —
-// the granted item IDs. The randomizer repoints chest entities to other lots (the placed
-// item's original lot, or its own aux lots) without patching the chest's vanilla row, so
-// the vanilla row's getItemFlagId alone misses those chests. Instead we match by granted
-// item: the spoiler log tells which item each tracked chest received; rows granting that
-// item identify the candidate grant flags.
 void BossDataSet::resolveChestLotFlags() {
     // SEH wrapper: the guarded worker uses C++ objects (map/vector) that require
     // unwinding, which cannot live inside __try (MSVC C2712).
@@ -369,6 +362,17 @@ void BossDataSet::resolveChestLotFlags() {
     }
 }
 
+// ItemLotParam row (game v1.16 layout, row size 174): getItemFlagId at 0x80 — the flag
+// the game writes when any item of the lot is granted; lotItemId01..08 at 0x00..0x1C —
+// the granted item IDs; getItemFlagId01..08 at 0x60..0x7F — per-slot grant flags.
+//
+// The randomizer rewrites each chest's vanilla lot row IN PLACE (items + getItemFlagId)
+// instead of repointing chest entities to other lots (verified in the randomizer
+// source: PermutationWriter deletes and re-adds rows at the same ids). So the open
+// signal for a tracked chest is simply its own lot row's live grant flag — no
+// inference from item names needed, and none is safe: matching "the item the chest
+// received" across all lot rows would also fire on corpses/enemy drops/shops that
+// grant the same item (counted-chests inflation on saves where those were collected).
 void BossDataSet::resolveChestLotFlagsGuarded() {
     // Elden Ring has no generic "ItemLotParam" table (that is DS3): chests and
     // pickups live in ItemLotParam_map, enemy drops in ItemLotParam_enemy (and
@@ -399,9 +403,9 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
         //    Per-slot grant flags (getItemFlagId01..08 at 0x60..0x7F) exist
         //    alongside the row-level one (getItemFlagId at 0x80): the game can
         //    write either (row-level flags are the norm for chests; slot flags
-        //    matter for multi-slot rows and randomizer-copied cells). Slot
-        //    values >= 0xE0000000 are the slot-8 location embed (external /
-        //    quest-gate locations), not real event flags: skip them.
+        //    matter for multi-slot rows). Slot values >= 0xE0000000 are the
+        //    slot-8 location embed (external / quest-gate locations), not real
+        //    event flags: skip them.
         struct LotRow {
             uint32_t flag = 0;
             uint32_t slotFlags[8] = {};
@@ -441,43 +445,12 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
                 }
             }
         }
-        // 3. For each tracked chest, find the log placement that consumed its vanilla
-        //    content: the line whose "Replaces" item equals the chest's vanilla item
-        //    (looked up by reversing chest_items.json on the chest's vanilla lot).
-        //    That line's placed item was written into the chest; every row granting
-        //    that item's IDs is a candidate open flag.
-        //    Ties (same vanilla item replaced in several lines, e.g. shared pool items)
-        //    are broken by region word overlap, falling back to the union of candidates.
-        //    A vanilla item replaced only by non-chest lines (shop/corpse/drop) proves
-        //    the chest lot was repointed too — those lines are valid matches as well.
-        //    An item never replaced anywhere means the chest kept its vanilla content
-        //    and the vanilla flag fires on its own: no extra tracking needed.
-        size_t attributed = 0, ambiguous = 0, unplaced = 0, vanilla = 0;
+        // 3. Vanilla item name of each tracked chest (reverse of chest_items.json;
+        //    falls back to the live lot row's granted item name). Only used for the
+        //    summary log line — the open signal is the chest's own lot row's grant
+        //    flag, which the randomizer rewrites in place for every chest.
+        size_t named = 0;
         for (auto &c: chests_) {
-            // Keep the vanilla row's flag as a fallback signal (may itself be patched).
-            // Slot-level grant flags (getItemFlagId01..08) are fallbacks too: a chest
-            // whose row grants via a slot flag fires that flag, not the row-level one.
-            if (c.lotId != 0) {
-                auto row = rows.find(c.lotId);
-                if (row != rows.end()) {
-                    c.lotFlagId = row->second.flag;
-                    if (c.lotFlagId != 0 && c.lotFlagId != c.flagId) {
-                        fwprintf(stderr, L"Chest '%hs': lot %u getItemFlagId=%u (dataset flag %u)\n",
-                                 c.chest.c_str(), c.lotId, c.lotFlagId, c.flagId);
-                    }
-                    for (int k = 0; k < 8; k++) {
-                        auto sf = row->second.slotFlags[k];
-                        if (sf == 0 || sf >= 0xE0000000) continue; // slot-8 location embed, not a real flag
-                        if (sf != c.lotFlagId && sf != c.flagId) {
-                            c.slotFlagIds.push_back(sf);
-                            fwprintf(stderr, L"Chest '%hs': lot %u slot %d getItemFlagId=%u\n",
-                                     c.chest.c_str(), c.lotId, k + 1, sf);
-                        }
-                    }
-                }
-            }
-            // Vanilla item name of this chest (reverse of chest_items.json; falls back
-            // to the live vanilla lot row's granted item name).
             const std::string *vanillaItem = nullptr;
             auto vanName = vanillaNameByLot_.find(c.lotId);
             if (vanName != vanillaNameByLot_.end()) {
@@ -494,105 +467,13 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
                     }
                 }
             }
-            if (vanillaItem == nullptr || vanillaItem->empty()) {
-                unplaced++;
-                continue;
+            if (vanillaItem != nullptr && !vanillaItem->empty()) {
+                named++;
             }
-            // Log lines that replaced this chest's vanilla item, best region match
-            // first. All best-score-tied lines contribute their placed items (their
-            // candidate flags are unioned below): a wrong tie-break would leave the
-            // chest untracked, while the union only risks cross-talk between the
-            // handful of chests sharing one vanilla item.
-            std::vector<const ItemPlacement *> matches;
-            int bestScore = 0;
-            bool anyReplaced = false;
-            for (const auto &p: randoLog_.itemPlacements()) {
-                if (p.replaced != *vanillaItem) continue;
-                anyReplaced = true;
-                int score = matchChestPlacement(c, p);
-                if (score > bestScore) {
-                    bestScore = score;
-                    matches.clear();
-                }
-                if (score == bestScore) {
-                    matches.push_back(&p);
-                }
-            }
-            if (!anyReplaced) {
-                // Vanilla content untouched: the chest's own flag fires when opened.
-                vanilla++;
-                continue;
-            }
-            // Placed items' IDs: from each tied placement's item's vanilla lots'
-            // granted item IDs.
-            std::vector<uint32_t> wantedIds;
-            for (const ItemPlacement *placement: matches) {
-                auto lots = itemLots.find(placement->item);
-                if (lots == itemLots.end()) continue;
-                for (auto lotId: lots->second) {
-                    auto row = rows.find(lotId);
-                    if (row == rows.end()) continue;
-                    for (auto id: row->second.itemIds) {
-                        if (id != 0 && id != 0xFFFFFFFF) {
-                            wantedIds.push_back(id);
-                        }
-                    }
-                }
-            }
-            if (wantedIds.empty()) {
-                unplaced++;
-                continue;
-            }
-            // Candidate grant rows: any row granting one of the placed item's IDs whose
-            // grant flag is not a tracked chest's dataset/vanilla flag. The chest's own
-            // flags are already checked; only NEW flags extend tracking.
-            std::vector<uint32_t> candidates;
-            for (const auto &[rowId, lr]: rows) {
-                if (lr.flag != 0 && lr.flag != c.flagId && lr.flag != c.lotFlagId) {
-                    bool grants = false;
-                    for (auto id: lr.itemIds) {
-                        if (id == 0 || id == 0xFFFFFFFF) continue;
-                        for (auto want: wantedIds) {
-                            if (id == want) {
-                                grants = true;
-                                break;
-                            }
-                        }
-                        if (grants) break;
-                    }
-                    if (grants) {
-                        candidates.push_back(lr.flag);
-                    }
-                }
-                for (int k = 0; k < 8; k++) {
-                    auto sf = lr.slotFlags[k];
-                    if (sf == 0 || sf >= 0xE0000000) continue; // slot-8 location embed, not a real flag
-                    if (sf == c.flagId || sf == c.lotFlagId) continue; // own flags already tracked
-                    auto slotItem = lr.itemIds[k];
-                    if (slotItem == 0 || slotItem == 0xFFFFFFFF) continue;
-                    bool grants = false;
-                    for (auto want: wantedIds) {
-                        if (slotItem == want) {
-                            grants = true;
-                            break;
-                        }
-                    }
-                    if (grants) {
-                        candidates.push_back(sf);
-                    }
-                }
-            }
-            if (candidates.empty()) {
-                unplaced++;
-                continue;
-            }
-            c.extraFlags = std::move(candidates);
-            attributed++;
-            if (c.extraFlags.size() > 1) ambiguous++;
         }
         lotFlagsPending_ = false;
-        fwprintf(stderr, L"Chest flags: %zu attributed (%zu ambiguous), %zu vanilla-kept, %zu unresolved\n",
-                 attributed, ambiguous, vanilla, unplaced);
+        fwprintf(stderr, L"Chest flags: %zu chests resolved via their live lot row (%zu named from chest_items), %zu unresolvable lot rows\n",
+                 chests_.size(), named, chests_.size() - named);
 }
 
 void BossDataSet::update() {
@@ -726,11 +607,11 @@ void BossDataSet::updateBosses() {
         }
 
         // Chest open flags (Chest Challenge dataset).
-        // Three flag sources per chest: flagId (dataset/event-script flag), lotFlagId
-        // (the chest's vanilla ItemLotParam row's live getItemFlagId) and extraFlags
-        // (grant flags of the lots granting the item the chest received — the
-        // randomizer repoints chest entities to other lots per run). A chest counts
-        // as opened when any of them is set.
+        // Two flag sources per chest: flagId (dataset/event-script flag) and
+        // lotFlagId (the chest's vanilla ItemLotParam_map row's live getItemFlagId,
+        // rewritten by the randomizer in place). A chest counts as opened when
+        // either is set. No item-name candidates: any lot row granting the same
+        // item would also fire on corpses/drops/shops sharing that item.
         int chestCnt = 0;
         std::fill(chestSwapBuf_.begin(), chestSwapBuf_.end(), 0);
         for (size_t i = 0; i < chests_.size(); i++) {
@@ -755,20 +636,6 @@ void BossDataSet::updateBosses() {
                     c.slotOffsets[k] = api->resolveFlagAddress(c.slotFlagIds[k], &c.slotBits[k]);
                     if (c.slotOffsets[k] != 0 && c.slotBits[k] != 0 &&
                         (std::atomic_ref(util::MemoryHandle(c.slotOffsets[k]).as<uint8_t &>()).load(std::memory_order_relaxed) & c.slotBits[k]) != 0) {
-                        opened = true;
-                        break;
-                    }
-                }
-            }
-            if (!opened && !c.extraFlags.empty()) {
-                if (c.extraOffsets.size() != c.extraFlags.size()) {
-                    c.extraOffsets.assign(c.extraFlags.size(), 0);
-                    c.extraBits.assign(c.extraFlags.size(), 0);
-                }
-                for (size_t k = 0; k < c.extraFlags.size(); k++) {
-                    c.extraOffsets[k] = api->resolveFlagAddress(c.extraFlags[k], &c.extraBits[k]);
-                    if (c.extraOffsets[k] != 0 && c.extraBits[k] != 0 &&
-                        (std::atomic_ref(util::MemoryHandle(c.extraOffsets[k]).as<uint8_t &>()).load(std::memory_order_relaxed) & c.extraBits[k]) != 0) {
                         opened = true;
                         break;
                     }
@@ -928,9 +795,9 @@ void BossDataSet::loadChestItemLots(std::map<std::string, std::vector<uint32_t>>
 
 // Score how well a log placement's region describes a tracked chest's place:
 // common significant words between the chest's name+place and the placement's
-// region (and chest phrase, as a weak bonus). Used only as a tie-break when
-// several placements replaced the same vanilla item; exact matching is done on
-// the replaced item name. Returns 0 when unrelated.
+// region (and chest phrase, as a weak bonus). Returns 0 when unrelated.
+// (Currently unused by the flag pipeline — kept for the simulator parity and
+// possible future diagnostics tooling.)
 int BossDataSet::matchChestPlacement(const ChestData &chest, const ItemPlacement &placement) const {
     static const char *stopwords[] = {"a", "an", "the", "in", "of", "at", "on", "to", "and",
                                       "by", "near", "from", "with", "for", "one", "two", "top"};
@@ -1001,9 +868,6 @@ void BossDataSet::updateChestDebugWatch() {
                 categories[c.lotFlagId / 1000] = true;
             }
             for (auto f: c.slotFlagIds) {
-                categories[f / 1000] = true;
-            }
-            for (auto f: c.extraFlags) {
                 categories[f / 1000] = true;
             }
         }

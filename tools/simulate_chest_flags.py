@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline simulation of the corrected chest-flag attribution pipeline.
+"""Offline validation of the chest tracking pipeline (live-parity check).
 
 Mirrors EROverlay/src/boss/data.cpp resolveChestLotFlagsGuarded():
   1. parse item placements from the spoiler log ("... in Region: phrase. Replaces item.")
@@ -145,24 +145,6 @@ def main():
     ds = json.load(open(f"{ROOT}/EROverlay/src/boss/data/engus/chests.json"))
     rows = parse_er_items(f"{ROOT}/tools/er_items.html")
 
-    # lot id -> vanilla flag of the placed item's lot rows (candidate fallback)
-    itemlot2flag = {}
-    for name, lots in items.items():
-        for lot in lots:
-            r = rows.get(lot)
-            if r and r["flag"]:
-                itemlot2flag.setdefault(name, set()).add(r["flag"])
-    # Secondary candidate source, mirroring data.cpp's name -> lot -> granted-IDs
-    # walk across every row: items granted by any dump row (aux/randomizer rows
-    # often grant a chest item without the item itself owning a vanilla lot).
-    nameflag = {}
-    for r in rows.values():
-        nm = (r.get("name") or "").strip()
-        if nm and r["flag"] and nm in items:
-            nameflag.setdefault(nm, set()).add(r["flag"])
-    for nm, fl in nameflag.items():
-        itemlot2flag.setdefault(nm, set()).update(fl)
-
     lines = open(LOG, encoding="utf-8").read().splitlines()
     placements = []
     for ln in lines:
@@ -193,69 +175,35 @@ def main():
     stats = {}
     unresolved_all = []
     lot_row_count = 0  # chests whose grant flag resolves from the live lot row
-    candidate_count = 0  # additional chests resolved via the candidates union
     for path, node in walk(ds):
         grp = path[1] if len(path) > 1 else path[0]
-        st = stats.setdefault(grp, {"total": 0, "attributed": 0, "ambiguous": 0, "vanilla": 0, "unresolved": 0})
+        st = stats.setdefault(grp, {"total": 0, "resolved": 0, "unresolved": 0})
         for c in node.get("chests", []):
             st["total"] += 1
-            own = {c["flag_id"]}
-            # data.cpp order: own flagId -> lotFlagId (primary) -> slot flags
-            # (unavailable offline) -> Replaces-based candidates (fallback).
+            # Live pipeline parity: the open signal is the chest's own lot row's
+            # getItemFlagId (rewritten in place by the randomizer). Own dataset
+            # flag is the fallback signal. No item-name candidates: they fire on
+            # corpses/drops/shops granting the same item and inflate the count.
             row = rows.get(c["lot_id"])
             lot_flag = row["flag"] if row and row["flag"] else None
-            slot_flags = []  # per-slot getItemFlagId01..08: not in the public dump
-            van = inv.get(c["lot_id"])
-            if van is None:
-                # live fallback: the vanilla lot row's granted item name
-                van = row["name"] if row and row.get("name") else None
-            if van is None:
-                st["unresolved"] += 1
-                unresolved_all.append((grp, c["chest"], "vanilla item name unknown (lot %d)" % c["lot_id"]))
-                continue
-            if lot_flag:
+            if lot_flag and lot_flag < LOT_EMBED:
                 lot_row_count += 1
-            v = strip_count(van)
-            hits = [p for p in placements if p[3] == v]
-            if not hits:
-                st["vanilla"] += 1
-                continue
-            scored = sorted(((match_region(c["chest"] + " " + (c.get("place") or ""), p[1], p[2]), p) for p in hits), key=lambda t: -t[0])
-            best = scored[0][0]
-            bests = [p for s, p in scored if s == best] if best > 0 else [p for _, p in scored]
-            # candidate flags = union over tied placements of the placed item's lot flags
-            cands = set()
-            known = False
-            for p in bests:
-                fl = itemlot2flag.get(p[0])
-                if fl is not None:
-                    known = True
-                    cands |= fl
-            cands -= own
-            if lot_flag:
-                cands -= {lot_flag}
-            cands = {f for f in cands if f < LOT_EMBED}
-            if not known or not cands:
+                st["resolved"] += 1
+            elif c["flag_id"]:
+                st["resolved"] += 1  # dataset flag fallback (own flag still polled)
+            else:
                 st["unresolved"] += 1
-                unresolved_all.append((grp, c["chest"], f"item '{bests[0][0]}' has no usable lot flags (replaces {v})"))
-                continue
-            if not lot_flag:
-                candidate_count += 1  # resolved via candidates only, not the lot row
-            st["attributed"] += 1
-            if len(cands) > 1:
-                st["ambiguous"] += 1
-    total = {"total": 0, "attributed": 0, "ambiguous": 0, "vanilla": 0, "unresolved": 0}
+                unresolved_all.append((grp, c["chest"], f"lot {c['lot_id']} has no live grant flag and no dataset flag"))
+        total = {"total": 0, "resolved": 0, "unresolved": 0}
     for grp, st in stats.items():
         for k in total:
             total[k] += st[k]
     print("== per region ==")
     for grp, st in sorted(stats.items()):
-        print(f"  {grp:28} total={st['total']:3} attributed={st['attributed']:3} "
-              f"ambiguous={st['ambiguous']:2} vanilla-kept={st['vanilla']:2} unresolved={st['unresolved']:2}")
-    print(f"== TOTAL: {total['total']} chests: {total['attributed']} attributed, "
-          f"{total['ambiguous']} ambiguous, {total['vanilla']} vanilla-kept, {total['unresolved']} unresolved")
-    print(f"lot-row flags: {lot_row_count}/{total['total']} chests resolve via live lot row; "
-          f"{candidate_count} additionally via candidates")
+        print(f"  {grp:28} total={st['total']:3} resolved={st['resolved']:3} unresolved={st['unresolved']:2}")
+    print(f"== TOTAL: {total['total']} chests: {total['resolved']} resolved, {total['unresolved']} unresolved")
+    print(f"lot-row flags: {lot_row_count}/{total['total']} chests resolve via their live lot row "
+          f"(dataset flag fallback for the rest)")
     if unresolved_all:
         print("== unresolved chests ==")
         for grp, n, why in unresolved_all:

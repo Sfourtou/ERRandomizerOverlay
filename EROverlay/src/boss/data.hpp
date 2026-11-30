@@ -54,10 +54,10 @@ struct BossData {
 // flagId 0 = no flag known; the chest is then only markable in-game manually.
 // lotId: the chest's vanilla ItemLotParam_map row. The randomizer rewrites that
 // row in place (items + getItemFlagId) instead of repointing chests, so the
-// live row's getItemFlagId is the primary open signal; slotFlagIds hold the
-// row's per-slot grant flags (getItemFlagId01..08) as fallbacks, and extraFlags
-// are the grant flags of every lot granting the item the chest received
-// (resolved per run from the spoiler log + ItemLotParam).
+// live row's getItemFlagId is the open signal; slotFlagIds hold the row's
+// per-slot grant flags (getItemFlagId01..08) as fallbacks. No item-name-based
+// candidates: they would also fire on corpses/drops/shops granting the same
+// item and inflate the opened count on saves that collected those.
 struct ChestData {
     std::string chest;
     std::string place;
@@ -68,14 +68,11 @@ struct ChestData {
     uint8_t bits = 0;
     uintptr_t lotFlagOffset = 0;
     uint8_t lotFlagBits = 0;
-    std::vector<uint32_t> extraFlags;
     // Slot-level grant flags of the chest's vanilla lot row (getItemFlagId01..08);
     // the game writes one of these when the row grants via a slot flag.
     std::vector<uint32_t> slotFlagIds;
     std::vector<uintptr_t> slotOffsets;
     std::vector<uint8_t> slotBits;
-    std::vector<uintptr_t> extraOffsets;
-    std::vector<uint8_t> extraBits;
     size_t index = 0;
     size_t regionIndex = 0;
 };
