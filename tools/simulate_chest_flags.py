@@ -27,7 +27,14 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(_HERE, ".."))                      # repo root
-DEFAULT_LOG = os.path.normpath(os.path.join(_HERE, "..", "..", "spoiler_logs"))
+# Both nested dirs are named ERRandomizerOverlay-main; accept spoiler_logs at
+# either level (next to this repo, or inside it).
+_DEFAULT_CANDIDATES = [
+    os.path.normpath(os.path.join(_HERE, "..", "..", "spoiler_logs")),  # beside the repo
+    os.path.normpath(os.path.join(ROOT, "spoiler_logs")),               # inside the repo
+]
+DEFAULT_LOG = next((p for p in _DEFAULT_CANDIDATES if os.path.exists(p)),
+                   _DEFAULT_CANDIDATES[0])
 LOG = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_LOG
 
 LOT_EMBED = 0xE0000000  # >= this = slot-8 location embed, not a real event flag
