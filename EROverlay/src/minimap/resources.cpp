@@ -945,12 +945,22 @@ bool Resources::loadRuntimeIcons(std::span<const RuntimeIcon> sources) {
 }
 
 bool Resources::loadEmbeddedIcons(std::span<const EmbeddedIcon> sources) {
-    if (runtimeReady_.load(std::memory_order_acquire))
-        return true;
     if (sources.empty() || sources.size() > 512)
         return false;
+    // Merge into an existing runtime catalog instead of no-op: the Goblins DLL
+    // may have published its icons first, and chest markers still need theirs.
+    const bool ready = runtimeReady_.load(std::memory_order_acquire);
     std::vector<std::unique_ptr<Atlas>> atlases;
     std::unordered_map<uint32_t, IconRecipe> icons;
+    if (ready) {
+        // Continue the existing catalog's atlas indexing so resourceRegion
+        // stays valid for already-published icons. Move (not copy): Atlas
+        // holds atomics, and both catalogs live on the update thread.
+        for (auto &atlas: runtimeAtlases_)
+            atlases.push_back(std::move(atlas));
+        runtimeAtlases_.clear();
+        icons = std::move(runtimeIcons_);
+    }
     size_t remaining = 64 * 1024 * 1024;
     for (const auto &source: sources) {
         auto atlas = std::make_unique<Atlas>();

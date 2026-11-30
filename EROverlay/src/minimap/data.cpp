@@ -297,8 +297,12 @@ bool Data::loadChests() {
         return nlohmann::json::parse(ifs, nullptr, false);
     };
     nlohmann::json coords = read(L"chest_coords.json"), dataset = read(L"chests.json");
-    if (!coords.is_object() || !coords.contains("chests") || !coords["chests"].is_array() || !dataset.is_array())
+    if (!coords.is_object() || !coords.contains("chests") || !coords["chests"].is_array() || !dataset.is_array()) {
+        // Mirrored on stderr (see the success log below): nativeApi->log is
+        // null without a diagnostics log_file, hiding this from the console.
+        std::fprintf(stderr, "[Minimap] chest data missing or invalid in data/%ls (chest_coords.json + chests.json required)\n", lang.c_str());
         return false;
+    }
     // The dataset tree nests chests at any depth; walk it and index lot ids.
     std::unordered_map<uint64_t, uint32_t> flags;
     std::function<void(const nlohmann::json &)> walk = [&](const nlohmann::json &node) {
@@ -337,6 +341,9 @@ bool Data::loadChests() {
         std::snprintf(line, sizeof(line), "minimap-chests loaded=%zu\n", chests_.size());
         nativeApi->log(line);
     }
+    // Mirror to stderr: nativeApi->log is only wired when the diagnostics
+    // log_file is set, and a silent no-data session is undiagnosable otherwise.
+    std::fprintf(stderr, "[Minimap] chests loaded=%zu (lang=%ls, data dir found)\n", chests_.size(), lang.c_str());
     return !chests_.empty();
 }
 
@@ -451,8 +458,10 @@ void Data::update() {
             auto closed = readPng(L"chest_closed.png"), opened = readPng(L"chest_opened.png");
             if (!closed.empty() && !opened.empty()) {
                 std::array<EmbeddedIcon, 2> icons{{{CHEST_ICON_CLOSED, closed}, {CHEST_ICON_OPENED, opened}}};
-                (void)gResources.loadEmbeddedIcons(icons);
-            }
+                if (!gResources.loadEmbeddedIcons(icons))
+                    std::fprintf(stderr, "[Minimap] chest icons failed to decode (data/engUS/chest_closed.png + chest_opened.png)\n");
+            } else
+                std::fprintf(stderr, "[Minimap] chest icon PNGs missing in data/engUS (markers disabled)\n");
         }
     }
     {
