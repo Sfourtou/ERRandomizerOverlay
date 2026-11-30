@@ -45,14 +45,14 @@ void log(const char *line) { std::fprintf(stderr, "[Minimap] %s\n", line); }
 // rect in marker space. This also rejects pointers that merely look like
 // cursor objects after a stale resolve.
 bool FullscreenMapView::validateCursor(uintptr_t cursor) {
-    if (!cursor || !vtable_)
-        return false;
-    uintptr_t vtable = pointer(cursor);
-    if (vtable != vtable_)
+    if (!cursor)
         return false;
     uintptr_t area = pointer(cursor + 0xF0);
     if (!area)
         return false;
+    // The static full-map rect is the build-independent fingerprint. The vtable
+    // match is an additional signal only (it is version-specific); accept the
+    // object when the rect matches even if the vtable differs from the ref build.
     float rect[4] = {};
     if (!read(area + 0x350, rect) || std::fabs(rect[0]) > RECT_TOLERANCE || std::fabs(rect[1]) > RECT_TOLERANCE ||
         std::fabs(rect[2] - MARKER_SPACE) > RECT_TOLERANCE || std::fabs(rect[3] - MARKER_SPACE) > RECT_TOLERANCE)
@@ -90,20 +90,16 @@ bool FullscreenMapView::resolvePrimary(uintptr_t menu) {
     return false;
 }
 
-// Fallback: scan the module's read-only data for the vtable itself (an 8-byte
-// value equal to imagebase + RVA), then scan committed writable memory for
-// pointers whose value equals that vtable address: each is a cursor instance.
-// Bounded to a one-time budget per attempt; failures are retried with a delay.
+// Fallback: scan committed PRIVATE writable memory for the cursor by its
+// build-independent fingerprint: an object whose +0xF0 points to a WorldMapArea
+// carrying the static full-map rect [0, 0, 10496, 10496] at +0x350. Unlike the
+// vtable scan this survives layout/RVA drift between game builds. Bounded to a
+// per-attempt budget; failures are retried with a delay.
 bool FullscreenMapView::resolveByScan() {
-    if (!imageBase_ || !imageSize_ || !vtable_)
-        return false;
-    // Confirm the computed vtable address actually holds a plausible RTTI
-    // chain pointer: vtable[-1] is the CompleteObjectLocator, a module pointer.
-    uintptr_t locator = pointer(vtable_ - sizeof(uintptr_t));
-    if (!locator || locator < imageBase_ || locator >= imageBase_ + imageSize_)
+    if (!imageBase_ || !imageSize_)
         return false;
     constexpr size_t CHUNK = 1u << 20;
-    constexpr size_t BUDGET = 512u << 20; // Bytes scanned per attempt.
+    constexpr size_t BUDGET = 1u << 30; // Bytes scanned per attempt (1 GiB).
     size_t scanned = 0;
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
@@ -115,29 +111,35 @@ bool FullscreenMapView::resolveByScan() {
         if (!VirtualQuery(reinterpret_cast<const void *>(address), &mbi, sizeof(mbi)))
             break;
         uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        bool writable = (mbi.State & MEM_COMMIT) && !(mbi.Protect & PAGE_GUARD) &&
+        bool writable = (mbi.State & MEM_COMMIT) && mbi.Type == MEM_PRIVATE && !(mbi.Protect & PAGE_GUARD) &&
                         (mbi.Protect == PAGE_READWRITE || mbi.Protect == PAGE_WRITECOPY || mbi.Protect == PAGE_EXECUTE_READWRITE ||
                          mbi.Protect == PAGE_EXECUTE_WRITECOPY);
-        if (writable && !(mbi.Protect & PAGE_GUARD)) {
+        if (writable) {
             for (uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress); base < next && scanned < BUDGET; base += CHUNK) {
                 size_t bytes = static_cast<size_t>(std::min<uint64_t>(CHUNK, next - base));
                 if (!readBytes(base, buffer.data(), bytes))
                     break;
                 scanned += bytes;
                 for (size_t offset = 0; offset + sizeof(uintptr_t) <= bytes; offset += alignof(uintptr_t)) {
-                    uintptr_t value;
-                    std::memcpy(&value, buffer.data() + offset, sizeof(value));
-                    if (value != vtable_)
+                    uintptr_t candidate;
+                    std::memcpy(&candidate, buffer.data() + offset, sizeof(candidate));
+                    if (candidate < 0x10000 || candidate & 7)
                         continue;
-                    uintptr_t candidate = base + offset;
-                    // Only an object start (pointer at offset 0) holds the
-                    // vtable; align down to be safe against sub-object bases.
-                    if (validateCursor(candidate)) {
-                        cursor_ = candidate;
-                        area_ = pointer(cursor_ + 0xF0);
-                        resolvedPath_ = 3;
-                        return area_ != 0;
-                    }
+                    // Cheap pre-filter: the object must point at something that
+                    // itself reads as a plausible heap pointer before the rect read.
+                    uintptr_t area = pointer(candidate + 0xF0);
+                    if (!area || area < 0x10000)
+                        continue;
+                    float rect[4] = {};
+                    if (!read(area + 0x350, rect))
+                        continue;
+                    if (std::fabs(rect[0]) > RECT_TOLERANCE || std::fabs(rect[1]) > RECT_TOLERANCE ||
+                        std::fabs(rect[2] - MARKER_SPACE) > RECT_TOLERANCE || std::fabs(rect[3] - MARKER_SPACE) > RECT_TOLERANCE)
+                        continue;
+                    cursor_ = candidate;
+                    area_ = area;
+                    resolvedPath_ = 3;
+                    return true;
                 }
             }
         }
@@ -188,10 +190,10 @@ bool FullscreenMapView::resolve() {
     if (!ok) {
         ++resolveFailures_;
         if (resolveFailures_ == 1 || resolveFailures_ % 15 == 0) {
-            char line[160];
-            std::snprintf(line, sizeof(line), "fullscreen-map cursor NOT resolved (attempt %llu): menu=%p vtable@%llx %s",
+            char line[220];
+            std::snprintf(line, sizeof(line), "fullscreen-map cursor NOT resolved (attempt %llu): menu=%p vtable@%llx gameVersion=%llx %s",
                           static_cast<unsigned long long>(resolveFailures_), reinterpret_cast<void *>(addresses.csMenuManImp),
-                          static_cast<unsigned long long>(vtable_),
+                          static_cast<unsigned long long>(vtable_), static_cast<unsigned long long>(api->getGameVersion()),
                           resolvePrimaryFailed_ ? "chain+scan failed" : "chain failed, scan not run");
             log(line);
         }
