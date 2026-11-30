@@ -445,12 +445,29 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
                 }
             }
         }
-        // 3. Vanilla item name of each tracked chest (reverse of chest_items.json;
-        //    falls back to the live lot row's granted item name). Only used for the
-        //    summary log line — the open signal is the chest's own lot row's grant
-        //    flag, which the randomizer rewrites in place for every chest.
+        // 3. Per chest: read its own lot row's live grant flag (the open signal —
+        //    the randomizer rewrites the row in place) plus its per-slot grant
+        //    flags as fallbacks. No item-name candidates: they would also fire
+        //    on corpses/drops/shops granting the same item.
         size_t named = 0;
         for (auto &c: chests_) {
+            if (c.lotId != 0) {
+                auto row = rows.find(c.lotId);
+                if (row != rows.end()) {
+                    c.lotFlagId = row->second.flag;
+                    if (c.lotFlagId != 0 && c.lotFlagId != c.flagId) {
+                        fwprintf(stderr, L"Chest '%hs': lot %u getItemFlagId=%u (dataset flag %u)\n",
+                                 c.chest.c_str(), c.lotId, c.lotFlagId, c.flagId);
+                    }
+                    for (int k = 0; k < 8; k++) {
+                        auto sf = row->second.slotFlags[k];
+                        if (sf == 0 || sf >= 0xE0000000) continue; // slot-8 location embed, not a real flag
+                        if (sf != c.lotFlagId && sf != c.flagId) {
+                            c.slotFlagIds.push_back(sf);
+                        }
+                    }
+                }
+            }
             const std::string *vanillaItem = nullptr;
             auto vanName = vanillaNameByLot_.find(c.lotId);
             if (vanName != vanillaNameByLot_.end()) {
