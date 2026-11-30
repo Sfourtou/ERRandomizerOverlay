@@ -135,4 +135,5 @@ private:
 };
 extern Data gData;
 [[nodiscard]] bool hiddenByGame();
+[[nodiscard]] bool loadingHidden();
 } // namespace er::minimap

@@ -54,6 +54,7 @@ struct Settings {
     bool showBeacons = true;
     bool showOthers = false;
     bool showChests = true;
+    bool showFullscreenChests = true;
     bool fullMap = false;
     uint32_t borderColor = 0x64FFFFFF; // ABGR: white with alpha 100.
     float borderWidth = 1.5f;

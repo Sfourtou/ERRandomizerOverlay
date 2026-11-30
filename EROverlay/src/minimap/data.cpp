@@ -395,13 +395,26 @@ uint64_t Data::chestStateHash() const {
     return hash;
 }
 
+// True while the game shows no meaningful game UI: loading screens, logos or
+// (without the display-state extension) any open screen. Callers that must
+// keep working while the fullscreen map is open use loadingHidden() instead.
+bool loadingHidden() {
+    if (nativeApi && nativeApi->size >= offsetof(EROverlayNativeAPI, readDisplayState) + sizeof(nativeApi->readDisplayState) && nativeApi->readDisplayState) {
+        ERDisplayState state{true, false};
+        return !nativeApi->readDisplayState(&state) || state.loadingOrLogo;
+    }
+    // Older cores expose only the loading state. Do not reintroduce the old
+    // blanket "any menu open" condition in this compatibility fallback.
+    return api->screenState() != 0;
+}
+
+// Hidden for the corner minimap widget: also true while the fullscreen map is
+// open. Data::update() uses loadingHidden() so markers stay fresh there.
 bool hiddenByGame() {
     if (nativeApi && nativeApi->size >= offsetof(EROverlayNativeAPI, readDisplayState) + sizeof(nativeApi->readDisplayState) && nativeApi->readDisplayState) {
         ERDisplayState state{true, false};
         return !nativeApi->readDisplayState(&state) || state.loadingOrLogo || state.fullScreenMap;
     }
-    // Older cores expose only the loading state. Do not reintroduce the old
-    // blanket "any menu open" condition in this compatibility fallback.
     return api->screenState() != 0;
 }
 
@@ -409,7 +422,10 @@ void Data::update() {
     MapSnapshot next;
     const bool showOthers = showOthers_.load(std::memory_order_relaxed);
     const bool showChests = showChests_.load(std::memory_order_relaxed);
-    if (hiddenByGame() || !nativeApi || !nativeApi->readMapState(&next.state)) {
+    // Keep updating during the fullscreen map: readMapState reads the same
+    // view there, so the snapshot (and chest markers for the fullscreen map)
+    // stays fresh while the corner widget itself is hidden.
+    if (loadingHidden() || !nativeApi || !nativeApi->readMapState(&next.state)) {
         std::lock_guard lock(mutex_);
         snapshot_ = std::move(next);
         return;

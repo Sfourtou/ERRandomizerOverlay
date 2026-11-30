@@ -27,6 +27,7 @@ private:
     void drawPlayerMarker(const PlayerMarkerInfo &marker, Point center, float scale);
     void drawTile(const TileView &tile, Point player, float cosMap, float sinMap);
     void renderContent(const MapSnapshot &snapshot);
+    void renderFullscreenChests(const MapSnapshot &snapshot);
     void composite(float alpha);
 
 private:
@@ -46,6 +47,7 @@ private:
     bool showLandmarks_ = true;
     bool showOthers_ = false;
     bool showChests_ = true;
+    bool showFullscreenChests_ = true;
     std::vector<Preset> presets_;
     size_t currentScaleIndex_ = 0;
 

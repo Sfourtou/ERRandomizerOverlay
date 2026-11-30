@@ -222,6 +222,7 @@ Settings loadSettings(const EROverlayAPI &api) {
     result.showBeacons = reader.boolean("minimap.markers.beacons", result.showBeacons);
     result.showOthers = reader.boolean("minimap.markers.others", result.showOthers);
     result.showChests = reader.boolean("minimap.markers.chests", result.showChests);
+    result.showFullscreenChests = reader.boolean("minimap.markers.fullscreen_chests", result.showFullscreenChests);
     result.fullMap = reader.boolean("minimap.map.full_map", result.fullMap);
     result.borderColor = color(reader, result.borderColor);
     result.borderWidth = reader.scalar("minimap.border.width", result.borderWidth, nullptr, false);

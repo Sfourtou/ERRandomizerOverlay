@@ -4,11 +4,13 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cfloat>
 #include <cmath>
 #include <numbers>
 
 #include "render.hpp"
+#include "fullmap.hpp"
 
 extern EROverlayAPI *api;
 namespace er::minimap {
@@ -39,6 +41,7 @@ void Renderer::init(void *context, void *allocFunc, void *freeFunc, void *userDa
     showLandmarks_ = settings.showLandmarks;
     showOthers_ = settings.showOthers;
     showChests_ = settings.showChests;
+    showFullscreenChests_ = settings.showFullscreenChests;
     gData.setShowOthers(showOthers_);
     gData.setShowChests(showChests_);
     borderColor_ = settings.borderColor;
@@ -68,6 +71,19 @@ void Renderer::selectPreset(size_t index) {
 bool Renderer::render() {
     // Read this frame's display state even before resources/map data exist.
     // An update snapshot may still describe the previous gameplay frame.
+    if (loadingHidden())
+        return false;
+    // While the native fullscreen map is open, draw chest markers over it in
+    // the UI_SCENE callback instead of the corner widget (which stays hidden).
+    if (nativeApi && nativeApi->size >= offsetof(EROverlayNativeAPI, readDisplayState) + sizeof(nativeApi->readDisplayState) && nativeApi->readDisplayState) {
+        ERDisplayState state{true, false};
+        if (nativeApi->readDisplayState(&state) && state.fullScreenMap) {
+            auto snapshot = gData.snapshot();
+            if (showFullscreenChests_ && showChests_)
+                renderFullscreenChests(snapshot);
+            return false;
+        }
+    }
     if (hiddenByGame())
         return false;
     gResources.prepareTextures();
@@ -448,6 +464,79 @@ void Renderer::renderContent(const MapSnapshot &snapshot) {
             drawRecipe(bearing, {minimapWidth_ - size * .5f, size * .5f}, size / width, angle);
         }
     }
+}
+
+void Renderer::renderFullscreenChests(const MapSnapshot &snapshot) {
+    if (!snapshot.valid || snapshot.decorations.empty())
+        return;
+    FullscreenView view;
+    // Per-frame guarded read: values outside their bounds hide this frame.
+    if (!gFullscreenMap.readView(view) || !view.valid)
+        return;
+    auto *vp = ImGui::GetMainViewport();
+    float realW = vp->Size.x, realH = vp->Size.y;
+    if (realW < 1 || realH < 1 || !std::isfinite(realW) || !std::isfinite(realH))
+        return;
+    view.realWidth = realW;
+    view.realHeight = realH;
+    // drawRecipe() culls against the corner minimap bounds; reuse them as the
+    // fullscreen viewport bounds so its internal culling stays correct.
+    minimapWidth_ = realW;
+    minimapHeight_ = realH;
+    // Only chest markers matching the open page's layer are drawn:
+    // layer 0 base surface, 1 base underground, 2 DLC; mask bit per layer.
+    const uint32_t layer = view.areaNo == 10 ? 2u : view.areaNo == 1 ? 1u : 0u;
+    const uint32_t layerMask = 1u << layer;
+    // Log the live viewport once per second when it changes, so the user can
+    // calibrate the projection offsets from stderr.
+    static uint64_t lastLogTick = 0;
+    static FullscreenView lastLogged{};
+    auto tick = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    bool changed = view.areaNo != lastLogged.areaNo || std::fabs(view.panX - lastLogged.panX) > 0.5f || std::fabs(view.panY - lastLogged.panY) > 0.5f ||
+                   std::fabs(view.zoom - lastLogged.zoom) > 0.001f;
+    if (changed && tick >= lastLogTick) {
+        lastLogTick = tick + 1000;
+        lastLogged = view;
+        char line[160];
+        std::snprintf(line, sizeof(line), "fullscreen-map areaNo=%d pan=%.2f,%.2f zoom=%.6f viewport=%.0fx%.0f", view.areaNo, view.panX, view.panY, view.zoom, realW, realH);
+        std::fprintf(stderr, "[Minimap] %s\n", line);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::SetNextWindowPos(vp->Pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(vp->Size);
+    // Transparent, non-interactive fullscreen window over the native map.
+    if (ImGui::Begin("##minimap_fullscreen_chests", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings)) {
+        float prevAlpha = currentAlpha_;
+        currentAlpha_ = 1.f; // Fullscreen markers are always fully opaque.
+        // Fullscreen map viewport projection from ERR-MapForGoblins-DLL (MIT):
+        // the Scaleform canvas is a fixed 1920x1080 scaled to the backbuffer.
+        const float scaleX = realW / 1920.f, scaleY = realH / 1080.f;
+        const float size = 28.f * (realH / 1080.f);
+        // drawRecipe() is centered on the recipe midpoint with a scale factor;
+        // the chest PNGs decode at a known pixel size, so normalize per icon.
+        float half = size * .5f;
+        for (const auto &marker: snapshot.decorations) {
+            if (marker.source != DecorationSource::Chest || !(marker.maps & layerMask))
+                continue;
+            float screenX = (marker.x * view.zoom - view.panX) * scaleX;
+            float screenY = (marker.y * view.zoom - view.panY) * scaleY;
+            if (!std::isfinite(screenX) || !std::isfinite(screenY))
+                continue;
+            if (screenX < -half || screenY < -half || screenX > realW + half || screenY > realH + half)
+                continue; // Cull markers outside the viewport.
+            const auto *recipe = gResources.runtimeIcon(marker.iconId);
+            if (!recipe || recipe->layers.empty() || !recipe->layers.front().width)
+                continue;
+            // Scale the decoded bitmap to the chosen on-screen size.
+            float scale = size / float(recipe->layers.front().width);
+            drawRecipe(recipe, {screenX, screenY}, scale);
+        }
+        currentAlpha_ = prevAlpha;
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(1);
 }
 
 void Renderer::composite(float alpha) {
