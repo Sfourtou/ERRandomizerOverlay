@@ -52,11 +52,12 @@ struct BossData {
 
 // A treasure chest tracked by its open event flag (Chest Challenge dataset).
 // flagId 0 = no flag known; the chest is then only markable in-game manually.
-// lotId: the chest's vanilla ItemLotParam row. The randomizer repoints chest entities to
-// other lots (the placed item's original lot or its own aux lots) without patching the
-// vanilla row, so the tracker also matches by granted item: extraFlags are the grant
-// flags of every lot granting the item the chest received (resolved per run from the
-// spoiler log + ItemLotParam).
+// lotId: the chest's vanilla ItemLotParam_map row. The randomizer rewrites that
+// row in place (items + getItemFlagId) instead of repointing chests, so the
+// live row's getItemFlagId is the primary open signal; slotFlagIds hold the
+// row's per-slot grant flags (getItemFlagId01..08) as fallbacks, and extraFlags
+// are the grant flags of every lot granting the item the chest received
+// (resolved per run from the spoiler log + ItemLotParam).
 struct ChestData {
     std::string chest;
     std::string place;
@@ -68,6 +69,11 @@ struct ChestData {
     uintptr_t lotFlagOffset = 0;
     uint8_t lotFlagBits = 0;
     std::vector<uint32_t> extraFlags;
+    // Slot-level grant flags of the chest's vanilla lot row (getItemFlagId01..08);
+    // the game writes one of these when the row grants via a slot flag.
+    std::vector<uint32_t> slotFlagIds;
+    std::vector<uintptr_t> slotOffsets;
+    std::vector<uint8_t> slotBits;
     std::vector<uintptr_t> extraOffsets;
     std::vector<uint8_t> extraBits;
     size_t index = 0;

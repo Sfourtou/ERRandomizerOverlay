@@ -370,35 +370,54 @@ void BossDataSet::resolveChestLotFlags() {
 }
 
 void BossDataSet::resolveChestLotFlagsGuarded() {
-    auto table = (const er::params::ParamTable *)api->paramFindTable(L"ItemLotParam");
-    if (table == nullptr) {
+    // Elden Ring has no generic "ItemLotParam" table (that is DS3): chests and
+    // pickups live in ItemLotParam_map, enemy drops in ItemLotParam_enemy (and
+    // randomizer aux rows in _enemy, ids >= 1810000001). Querying the generic
+    // name always missed, silently disabling grant-flag resolution for every
+    // session. Merge both tables (map rows win on id collisions) so every
+    // vanilla lot id of chest_items.json resolves.
+    std::vector<const er::params::ParamTable *> tables;
+    for (const wchar_t *name: {L"ItemLotParam_map", L"ItemLotParam_enemy"}) {
+        auto t = (const er::params::ParamTable *)api->paramFindTable(name);
+        if (t != nullptr) {
+            tables.push_back(t);
+        }
+    }
+    if (tables.empty()) {
         // Log once per session: params not loaded yet (retried on the next update
         // tick) or the regulation manager pointer was never found. Either way the
         // user must be able to tell chest grant-flag resolution is not running.
         if (!lotParamFailureLogged_) {
             lotParamFailureLogged_ = true;
-            fwprintf(stderr, L"Chest lot flags: ItemLotParam table not found; "
+            fwprintf(stderr, L"Chest lot flags: ItemLotParam_map/_enemy tables not found; "
                              L"grant-flag resolution will retry (this repeats until the regulation loads)\n");
         }
         return;
     }
         // 1. Collect every row: grant flag -> granted item IDs. Rows are dense
         //    (paramId, offset) entries; iterate them all once.
+        //    Per-slot grant flags (getItemFlagId01..08 at 0x60..0x7F) exist
+        //    alongside the row-level one (getItemFlagId at 0x80): the game can
+        //    write either (row-level flags are the norm for chests; slot flags
+        //    matter for multi-slot rows and randomizer-copied cells). Slot
+        //    values >= 0xE0000000 are the slot-8 location embed (external /
+        //    quest-gate locations), not real event flags: skip them.
         struct LotRow {
             uint32_t flag = 0;
+            uint32_t slotFlags[8] = {};
             uint32_t itemIds[8] = {};
         };
         std::map<uint32_t, LotRow> rows; // row id -> LotRow
-        {
-            const ::er::params::ParamTable *paramTable = table;
+        for (const ::er::params::ParamTable *paramTable: tables) {
             uint16_t count = paramTable->count;
             for (uint16_t i = 0; i < count; i++) {
                 const ::er::params::ParamEntryOffset *entry = &paramTable->entries[i];
-                const uint8_t *row = (const uint8_t *)((uintptr_t)table + entry->offset);
-                auto &lr = rows[entry->paramId];
+                const uint8_t *row = (const uint8_t *)((uintptr_t)paramTable + entry->offset);
+                auto &lr = rows[entry->paramId]; // existing (map) rows win: operator[] keeps them
                 lr.flag = *(const uint32_t *)(row + 0x80);
                 for (int k = 0; k < 8; k++) {
                     lr.itemIds[k] = *(const uint32_t *)(row + 4 * k);
+                    lr.slotFlags[k] = *(const uint32_t *)(row + 0x60 + 4 * k);
                 }
             }
         }
@@ -436,6 +455,8 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
         size_t attributed = 0, ambiguous = 0, unplaced = 0, vanilla = 0;
         for (auto &c: chests_) {
             // Keep the vanilla row's flag as a fallback signal (may itself be patched).
+            // Slot-level grant flags (getItemFlagId01..08) are fallbacks too: a chest
+            // whose row grants via a slot flag fires that flag, not the row-level one.
             if (c.lotId != 0) {
                 auto row = rows.find(c.lotId);
                 if (row != rows.end()) {
@@ -443,6 +464,15 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
                     if (c.lotFlagId != 0 && c.lotFlagId != c.flagId) {
                         fwprintf(stderr, L"Chest '%hs': lot %u getItemFlagId=%u (dataset flag %u)\n",
                                  c.chest.c_str(), c.lotId, c.lotFlagId, c.flagId);
+                    }
+                    for (int k = 0; k < 8; k++) {
+                        auto sf = row->second.slotFlags[k];
+                        if (sf == 0 || sf >= 0xE0000000) continue; // slot-8 location embed, not a real flag
+                        if (sf != c.lotFlagId && sf != c.flagId) {
+                            c.slotFlagIds.push_back(sf);
+                            fwprintf(stderr, L"Chest '%hs': lot %u slot %d getItemFlagId=%u\n",
+                                     c.chest.c_str(), c.lotId, k + 1, sf);
+                        }
                     }
                 }
             }
@@ -518,22 +548,38 @@ void BossDataSet::resolveChestLotFlagsGuarded() {
             // flags are already checked; only NEW flags extend tracking.
             std::vector<uint32_t> candidates;
             for (const auto &[rowId, lr]: rows) {
-                if (lr.flag == 0) continue;
-                if (lr.flag == c.flagId || lr.flag == c.lotFlagId) continue;
-                bool grants = false;
-                for (auto id: lr.itemIds) {
-                    if (id != 0 && id != 0xFFFFFFFF) {
+                if (lr.flag != 0 && lr.flag != c.flagId && lr.flag != c.lotFlagId) {
+                    bool grants = false;
+                    for (auto id: lr.itemIds) {
+                        if (id == 0 || id == 0xFFFFFFFF) continue;
                         for (auto want: wantedIds) {
                             if (id == want) {
                                 grants = true;
                                 break;
                             }
                         }
+                        if (grants) break;
                     }
-                    if (grants) break;
+                    if (grants) {
+                        candidates.push_back(lr.flag);
+                    }
                 }
-                if (grants) {
-                    candidates.push_back(lr.flag);
+                for (int k = 0; k < 8; k++) {
+                    auto sf = lr.slotFlags[k];
+                    if (sf == 0 || sf >= 0xE0000000) continue; // slot-8 location embed, not a real flag
+                    if (sf == c.flagId || sf == c.lotFlagId) continue; // own flags already tracked
+                    auto slotItem = lr.itemIds[k];
+                    if (slotItem == 0 || slotItem == 0xFFFFFFFF) continue;
+                    bool grants = false;
+                    for (auto want: wantedIds) {
+                        if (slotItem == want) {
+                            grants = true;
+                            break;
+                        }
+                    }
+                    if (grants) {
+                        candidates.push_back(sf);
+                    }
                 }
             }
             if (candidates.empty()) {
@@ -699,6 +745,20 @@ void BossDataSet::updateBosses() {
                 c.lotFlagOffset = api->resolveFlagAddress(c.lotFlagId, &c.lotFlagBits);
                 opened = c.lotFlagOffset != 0 && c.lotFlagBits != 0 &&
                          (std::atomic_ref(util::MemoryHandle(c.lotFlagOffset).as<uint8_t &>()).load(std::memory_order_relaxed) & c.lotFlagBits) != 0;
+            }
+            if (!opened && !c.slotFlagIds.empty()) {
+                if (c.slotOffsets.size() != c.slotFlagIds.size()) {
+                    c.slotOffsets.assign(c.slotFlagIds.size(), 0);
+                    c.slotBits.assign(c.slotFlagIds.size(), 0);
+                }
+                for (size_t k = 0; k < c.slotFlagIds.size(); k++) {
+                    c.slotOffsets[k] = api->resolveFlagAddress(c.slotFlagIds[k], &c.slotBits[k]);
+                    if (c.slotOffsets[k] != 0 && c.slotBits[k] != 0 &&
+                        (std::atomic_ref(util::MemoryHandle(c.slotOffsets[k]).as<uint8_t &>()).load(std::memory_order_relaxed) & c.slotBits[k]) != 0) {
+                        opened = true;
+                        break;
+                    }
+                }
             }
             if (!opened && !c.extraFlags.empty()) {
                 if (c.extraOffsets.size() != c.extraFlags.size()) {
@@ -919,6 +979,12 @@ void BossDataSet::updateChestDebugWatch() {
     // Note: called with mutex_ held from updateBosses().
     if (gameDataMan_ == 0)
         return;
+    // Build categories only once grant-flag resolution has finished: the
+    // candidate flags (lot/slot/extra) are part of what must be watched, and
+    // they do not exist until the ItemLotParam walk has run.
+    if (lotFlagsPending_) {
+        return;
+    }
     auto eventFlagMan = api->getGameAddresses().eventFlagMan;
     auto manager = eventFlagMan == 0 ? 0 : util::MemoryHandle(eventFlagMan).as<uintptr_t &>();
     if (manager == 0)
@@ -928,6 +994,17 @@ void BossDataSet::updateChestDebugWatch() {
         for (const auto &c: chests_) {
             if (c.flagId != 0) {
                 categories[c.flagId / 1000] = true;
+            }
+            // Also watch the categories of every candidate flag: a chest whose
+            // grant writes a flag we did not map must still show up in the log.
+            if (c.lotFlagId != 0) {
+                categories[c.lotFlagId / 1000] = true;
+            }
+            for (auto f: c.slotFlagIds) {
+                categories[f / 1000] = true;
+            }
+            for (auto f: c.extraFlags) {
+                categories[f / 1000] = true;
             }
         }
         for (const auto &[category, ignored]: categories) {
