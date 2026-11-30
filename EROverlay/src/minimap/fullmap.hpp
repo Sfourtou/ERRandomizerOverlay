@@ -48,6 +48,7 @@ private:
     bool loggedFailure_ = false;
     bool resolvePrimaryFailed_ = false; // Diagnostic: primary chain had no valid candidate.
     uint64_t resolveFailures_ = 0;      // Diagnostic: bounded-rate failure logging.
+    int viewReadFailures_ = 0;          // Diagnostic: log the first out-of-bounds area reads.
     uint64_t nextResolveAttempt_ = 0;
 };
 

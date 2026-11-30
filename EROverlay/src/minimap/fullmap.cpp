@@ -217,12 +217,25 @@ bool FullscreenMapView::readView(FullscreenView &view) {
         return false;
     int32_t areaNo = -1;
     float panX = 0, panY = 0, zoom = 0;
-    if (!read(area_ + 0x6E, areaNo) || !read(area_ + 0x378, panX) || !read(area_ + 0x37C, panY) || !read(area_ + 0x380, zoom))
-        return reset(), false;
+    bool readOk = read(area_ + 0x6E, areaNo) && read(area_ + 0x378, panX) && read(area_ + 0x37C, panY) && read(area_ + 0x380, zoom);
     // Sanity-bound everything; anything out of range means the layout guess is
     // wrong for this build (or the dialog closed mid-read): hide this frame.
-    if (areaNo < 0 || areaNo > 255 || !finite(panX) || !finite(panY) || !std::isfinite(zoom) || zoom < 0.001f || zoom > 100.f)
+    if (!readOk || areaNo < 0 || areaNo > 255 || !finite(panX) || !finite(panY) || !std::isfinite(zoom) || zoom < 0.001f || zoom > 100.f) {
+        // Bounded diagnostics: show what the area actually holds so layout
+        // drift is visible from the user console (first 5 failures only).
+        if (viewReadFailures_ < 5) {
+            ++viewReadFailures_;
+            float extra[4] = {};
+            uintptr_t probe[4] = {area_ + 0x340, area_ + 0x344, area_ + 0x384, area_ + 0x388};
+            bool probeOk = read(probe[0], extra[0]) && read(probe[1], extra[1]) && read(probe[2], extra[2]) && read(probe[3], extra[3]);
+            char line[220];
+            std::snprintf(line, sizeof(line), "fullscreen-map area read %s: cursor=%llx area=%llx areaNo=%d pan=%.3f,%.3f zoom=%.6f snap=%.1f,%.1f,%.1f,%.1f %s",
+                          readOk ? "OUT OF BOUNDS" : "FAILED", static_cast<unsigned long long>(cursor_), static_cast<unsigned long long>(area_),
+                          areaNo, panX, panY, zoom, extra[0], extra[1], extra[2], extra[3], probeOk ? "" : "(probe read failed)");
+            log(line);
+        }
         return reset(), false;
+    }
     view.valid = true;
     view.areaNo = areaNo;
     view.panX = panX;
