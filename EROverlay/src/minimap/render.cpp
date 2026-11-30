@@ -83,6 +83,11 @@ bool Renderer::render() {
                 renderFullscreenChests(snapshot);
             return false;
         }
+    } else if (!fullscreenGateLogged_) {
+        // One-shot: the running core does not expose readDisplayState (older
+        // EROverlay.dll) — the fullscreen branch can never run; say so.
+        fullscreenGateLogged_ = true;
+        std::fprintf(stderr, "[Minimap] fullscreen chest markers unavailable: core lacks readDisplayState (update EROverlay.dll to this release)\n");
     }
     if (hiddenByGame())
         return false;

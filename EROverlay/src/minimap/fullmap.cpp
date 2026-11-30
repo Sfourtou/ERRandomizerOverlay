@@ -61,8 +61,11 @@ bool FullscreenMapView::validateCursor(uintptr_t cursor) {
 }
 
 bool FullscreenMapView::resolvePrimary(uintptr_t menu) {
-    if (!menu)
+    resolvePrimaryFailed_ = false;
+    if (!menu) {
+        resolvePrimaryFailed_ = true;
         return false;
+    }
     // Preferred chain: CSMenuManImp +0x2DB0 -> WorldMapCursorControl. Also try
     // the menu owner (the dialog host) at the same offset, matching how the
     // minimap reaches its view through menu + menuOwnerOffset.
@@ -83,6 +86,7 @@ bool FullscreenMapView::resolvePrimary(uintptr_t menu) {
             return area_ != 0;
         }
     }
+    resolvePrimaryFailed_ = true;
     return false;
 }
 
@@ -177,6 +181,20 @@ bool FullscreenMapView::resolve() {
         log(resolvedPath_ == 1 ? "fullscreen-map cursor resolved (menu+0x2DB0)"
             : resolvedPath_ == 2 ? "fullscreen-map cursor resolved (dialog-owner+0x2DB0)"
                                  : "fullscreen-map cursor resolved (vtable-scan)");
+    }
+    // One-shot failure diagnostics: a silent resolver is undiagnosable from a
+    // user console. Report the first failure reason per session, plus every
+    // ~30s while the map stays open unresolved (build offsets may differ).
+    if (!ok) {
+        ++resolveFailures_;
+        if (resolveFailures_ == 1 || resolveFailures_ % 15 == 0) {
+            char line[160];
+            std::snprintf(line, sizeof(line), "fullscreen-map cursor NOT resolved (attempt %llu): menu=%p vtable@%llx %s",
+                          static_cast<unsigned long long>(resolveFailures_), reinterpret_cast<void *>(addresses.csMenuManImp),
+                          static_cast<unsigned long long>(vtable_),
+                          resolvePrimaryFailed_ ? "chain+scan failed" : "chain failed, scan not run");
+            log(line);
+        }
     }
     return ok;
 }

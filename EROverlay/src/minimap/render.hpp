@@ -48,6 +48,7 @@ private:
     bool showOthers_ = false;
     bool showChests_ = true;
     bool showFullscreenChests_ = true;
+    bool fullscreenGateLogged_ = false;
     std::vector<Preset> presets_;
     size_t currentScaleIndex_ = 0;
 

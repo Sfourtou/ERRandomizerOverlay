@@ -46,6 +46,8 @@ private:
     int resolvedPath_ = 0;      // 1 menu+0x2DB0, 2 dialog+0x2DB0, 3 vtable scan; 0 = none.
     bool loggedResolution_ = false;
     bool loggedFailure_ = false;
+    bool resolvePrimaryFailed_ = false; // Diagnostic: primary chain had no valid candidate.
+    uint64_t resolveFailures_ = 0;      // Diagnostic: bounded-rate failure logging.
     uint64_t nextResolveAttempt_ = 0;
 };
 
