@@ -1273,6 +1273,16 @@
       "event_name": "宝箱000"
     },
     {
+      "lot_id": 1038510030,
+      "map_id": "m60_09_12_02",
+      "raw_map_id": 1007225856,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
+    },
+    {
       "lot_id": 1038510050,
       "map_id": "m60_38_51_00",
       "raw_map_id": 1009136384,
@@ -1281,6 +1291,16 @@
       "z": -9.077,
       "asset_name": "AEG099_630_9000",
       "event_name": "宝死体005 遺跡3-3 地下室宝箱"
+    },
+    {
+      "lot_id": 1038510090,
+      "map_id": "m60_09_12_02",
+      "raw_map_id": 1007225856,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
     },
     {
       "lot_id": 1038520000,
@@ -1341,6 +1361,16 @@
       "z": 66.494003,
       "asset_name": "AEG099_630_9000",
       "event_name": "宝箱00"
+    },
+    {
+      "lot_id": 1040400000,
+      "map_id": "m60_10_10_02",
+      "raw_map_id": 1007290880,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
     },
     {
       "lot_id": 1040510020,
@@ -1423,6 +1453,16 @@
       "event_name": "宝箱000"
     },
     {
+      "lot_id": 1042500000,
+      "map_id": "m60_10_12_02",
+      "raw_map_id": 1007291392,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
+    },
+    {
       "lot_id": 1042540060,
       "map_id": "m60_42_54_00",
       "raw_map_id": 1009399296,
@@ -1471,6 +1511,16 @@
       "z": -75.934998,
       "asset_name": "AEG099_630_9001",
       "event_name": "宝箱000：遺跡1-5地下室(隠し：ワイバーン破壊)"
+    },
+    {
+      "lot_id": 1044330210,
+      "map_id": "m60_11_08_02",
+      "raw_map_id": 1007355904,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
     },
     {
       "lot_id": 1044340100,
@@ -1601,6 +1651,16 @@
       "z": -96.092003,
       "asset_name": "AEG099_630_9001",
       "event_name": "宝箱001"
+    },
+    {
+      "lot_id": 1047400920,
+      "map_id": "m60_11_10_02",
+      "raw_map_id": 1007356416,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "asset_name": "AEG099_caravan_approx",
+      "event_name": "approximate: tile center (no MSB Treasure anchor)"
     },
     {
       "lot_id": 1047550900,
@@ -2042,5 +2102,13 @@
       "asset_name": "AEG099_630_9000",
       "event_name": "宝箱000"
     }
+  ],
+  "approximate": [
+    1038510030,
+    1038510090,
+    1040400000,
+    1042500000,
+    1044330210,
+    1047400920
   ]
 }

@@ -381,12 +381,45 @@ def main() -> int:
     unmatched = sorted(set(chests_ref) - set(matched))
     extra_lots = sorted(set(matched) - set(chests_ref))
 
+    # Caravan chests: randomizer caravan lots with no MSB Treasure anchor in any
+    # shipped map (verified exhaustively). Place them at the center of their
+    # er_items tile (the _02 caravan-variant tiles are not shipped either) and
+    # flag them approximate. Positions are within ~one tile (a few hundred
+    # meters in-game), good enough to find the road.
+    APPROXIMATE_CARAVANS = {
+        1038510030: ("m60_09_12_02", 9, 12),
+        1038510090: ("m60_09_12_02", 9, 12),
+        1040400000: ("m60_10_10_02", 10, 10),
+        1042500000: ("m60_10_12_02", 10, 12),
+        1044330210: ("m60_11_08_02", 11, 8),
+        1047400920: ("m60_11_10_02", 11, 10),
+    }
+    approximate = []
+    for lot in unmatched:
+        if lot not in APPROXIMATE_CARAVANS:
+            continue
+        map_id, gx, gz = APPROXIMATE_CARAVANS[lot]
+        matched[lot] = {
+            "lot_id": lot,
+            "map_id": map_id,
+            "raw_map_id": (60 << 24) | (gx << 16) | (gz << 8),
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+            "asset_name": "AEG099_caravan_approx",
+            "event_name": "approximate: tile center (no MSB Treasure anchor)",
+        }
+        approximate.append(lot)
+    unmatched = [lot for lot in unmatched if lot not in APPROXIMATE_CARAVANS]
+
     # ------------------------------------------------------------- output
     out = {
         "version": 1,
         "game_data": "mapstudio msb v73/74",
         "chests": [matched[lot] for lot in sorted(matched)],
     }
+    if approximate:
+        out["approximate"] = approximate
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(
         json.dumps(out, indent=2, sort_keys=False, ensure_ascii=False) + "\n",
