@@ -53,6 +53,8 @@ private:
     bool resolvePrimaryFailed_ = false; // Diagnostic: primary chain had no valid candidate.
     uint64_t resolveFailures_ = 0;      // Diagnostic: bounded-rate failure logging.
     int viewReadFailures_ = 0;          // Diagnostic: log the first out-of-bounds area reads.
+    uint64_t nextProbeTick_ = 0;        // Diagnostic: neighborhood probe rate limit (1/s).
+    int viewProbeFailures_ = 0;         // Diagnostic: bounded neighborhood probe (1/s, ~4 min).
     uint64_t nextResolveAttempt_ = 0;
 };
 

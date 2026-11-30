@@ -288,6 +288,22 @@ bool FullscreenMapView::readView(FullscreenView &view) {
     view.panX = panX;
     view.panY = panY;
     view.zoom = zoom;
+    // Calibration probe: the +0x378/+0x37C/+0x380 layout may drift between game
+    // builds (a build showed constant defaults pan=1,-1 zoom=1). Dump the whole
+    // neighborhood once per second so panning/zooming the map reveals which
+    // offsets actually carry the live pan/zoom (they are the changing ones).
+    uint64_t now = GetTickCount64();
+    if (now >= nextProbeTick_) {
+        nextProbeTick_ = now + 1000; // Once per second while the map is open.
+        float block[12] = {};
+        if (read(area_ + 0x360, block)) {
+            char line[260];
+            std::snprintf(line, sizeof(line), "fullscreen-map probe +0x360: %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f",
+                          block[0], block[1], block[2], block[3], block[4], block[5], block[6], block[7], block[8], block[9], block[10], block[11]);
+            log(line);
+        } else
+            log("fullscreen-map probe read failed");
+    }
     return true;
 }
 
