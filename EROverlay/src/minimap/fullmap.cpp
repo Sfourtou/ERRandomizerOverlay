@@ -120,8 +120,11 @@ bool FullscreenMapView::resolveByDialogScan(uintptr_t menu) {
     uintptr_t owner = menu;
     if (nativeApi && nativeApi->readGameLayout) {
         ERGameLayout layout{};
-        if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset))
-            owner = pointer(menu + layout.menuOwnerOffset) ?: menu;
+        if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset)) {
+            uintptr_t ownerCandidate = pointer(menu + layout.menuOwnerOffset);
+            if (ownerCandidate)
+                owner = ownerCandidate;
+        }
     }
     if (!owner)
         return false;
