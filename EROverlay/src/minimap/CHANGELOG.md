@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Added
 
 - Add `[markers] others` to show NPCs, placed stamps and other points added by map mods. Disabled by default; quest targets remain controlled by the landmark setting.
+- Add `[markers] chests` to show tracked randomizer chests on the map: gold when unopened, grey when opened. Requires the Boss plugin's chest data files (including `chest_coords.json` and the chest icon PNGs). Opened state follows each chest's live `ItemLotParam` grant flag when the game's param tables are readable, falling back to the dataset's event flag; chests whose vanilla event flag never fires may show as unopened in that fallback. Enabled by default.
 - Support Map for Goblins markers, including DLL edition 2.1.7 and later. With `others` enabled, icons, colors, category switches and visibility after collecting items or defeating enemies follow the mod's settings.
 
 #### Changed

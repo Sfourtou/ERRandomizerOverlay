@@ -45,6 +45,7 @@ private:
     int landmarksKey_ = 0;
     bool showLandmarks_ = true;
     bool showOthers_ = false;
+    bool showChests_ = true;
     std::vector<Preset> presets_;
     size_t currentScaleIndex_ = 0;
 

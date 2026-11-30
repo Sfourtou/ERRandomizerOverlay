@@ -67,6 +67,8 @@ public:
     [[nodiscard]] bool loadDirectory(util::Bytes index, util::Bytes masks);
     // Update thread, once: publish a complete immutable optional icon catalog.
     [[nodiscard]] bool loadRuntimeIcons(std::span<const RuntimeIcon> icons);
+    // Update thread, once: publish embedded PNG icons (chest markers).
+    [[nodiscard]] bool loadEmbeddedIcons(std::span<const EmbeddedIcon> icons);
     [[nodiscard]] size_t iconCount() const { return icons_.size(); }
     [[nodiscard]] size_t atlasCount() const { return definitionsReady_.load(std::memory_order_acquire) ? atlases_.size() : 0; }
 
@@ -180,6 +182,10 @@ private:
     uint32_t mapMask_ = 0;
     std::atomic_bool definitionsReady_{false}, directoryReady_{false};
     std::atomic<const char *> status_{"正在等待游戏资源"};
+    // Shared tail of both runtime icon catalogs: one atlas/recipe pair per icon.
+    static bool publishRuntimeIcon(std::unique_ptr<Atlas> atlas, IconRecipe recipe, uint32_t id, std::vector<std::unique_ptr<Atlas>> &atlases,
+                                   std::unordered_map<uint32_t, IconRecipe> &icons);
+    void publishRuntimeIcons(std::vector<std::unique_ptr<Atlas>> atlases, std::unordered_map<uint32_t, IconRecipe> icons);
 };
 
 extern Resources gResources;

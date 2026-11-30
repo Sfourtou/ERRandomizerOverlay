@@ -13,3 +13,4 @@ spoiler_logs.txt
 spoiler_logs/
 # Local randomizer install (contains regulation, spoiler logs, personal config)
 Chest Challenge/
+__pycache__/

@@ -937,19 +937,51 @@ bool Resources::loadRuntimeIcons(std::span<const RuntimeIcon> sources) {
         if (!decodeRuntimeIcon(source, recipe, atlas->dds, remaining))
             return false;
         remaining -= atlas->dds.size();
-        auto &layer = recipe.layers.front();
-        atlas->width = layer.width;
-        atlas->height = layer.height;
-        atlas->ready.store(true, std::memory_order_relaxed);
-        layer.resourceRegion = RUNTIME_REGION | static_cast<uint32_t>(atlases.size());
-        if (!icons.emplace(source.id, std::move(recipe)).second)
+        if (!publishRuntimeIcon(std::move(atlas), std::move(recipe), source.id, atlases, icons))
             return false;
-        atlases.push_back(std::move(atlas));
     }
+    publishRuntimeIcons(std::move(atlases), std::move(icons));
+    return true;
+}
+
+bool Resources::loadEmbeddedIcons(std::span<const EmbeddedIcon> sources) {
+    if (runtimeReady_.load(std::memory_order_acquire))
+        return true;
+    if (sources.empty() || sources.size() > 512)
+        return false;
+    std::vector<std::unique_ptr<Atlas>> atlases;
+    std::unordered_map<uint32_t, IconRecipe> icons;
+    size_t remaining = 64 * 1024 * 1024;
+    for (const auto &source: sources) {
+        auto atlas = std::make_unique<Atlas>();
+        IconRecipe recipe;
+        if (!decodeEmbeddedIcon(source, recipe, atlas->dds, remaining))
+            return false;
+        remaining -= atlas->dds.size();
+        if (!publishRuntimeIcon(std::move(atlas), std::move(recipe), source.id, atlases, icons))
+            return false;
+    }
+    publishRuntimeIcons(std::move(atlases), std::move(icons));
+    return true;
+}
+
+bool Resources::publishRuntimeIcon(std::unique_ptr<Atlas> atlas, IconRecipe recipe, uint32_t id, std::vector<std::unique_ptr<Atlas>> &atlases,
+                                   std::unordered_map<uint32_t, IconRecipe> &icons) {
+    auto &layer = recipe.layers.front();
+    atlas->width = layer.width;
+    atlas->height = layer.height;
+    atlas->ready.store(true, std::memory_order_relaxed);
+    layer.resourceRegion = RUNTIME_REGION | static_cast<uint32_t>(atlases.size());
+    if (!icons.emplace(id, std::move(recipe)).second)
+        return false;
+    atlases.push_back(std::move(atlas));
+    return true;
+}
+
+void Resources::publishRuntimeIcons(std::vector<std::unique_ptr<Atlas>> atlases, std::unordered_map<uint32_t, IconRecipe> icons) {
     runtimeIcons_ = std::move(icons);
     runtimeAtlases_ = std::move(atlases);
     runtimeReady_.store(true, std::memory_order_release);
-    return true;
 }
 const IconRecipe *Resources::runtimeIcon(uint32_t id) const {
     if (!runtimeReady_.load(std::memory_order_acquire))

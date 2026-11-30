@@ -7,13 +7,18 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "nativeapi.h"
 
 namespace er::minimap {
-enum class DecorationSource : uint8_t { Grace, Landmark, Other };
+enum class DecorationSource : uint8_t { Grace, Landmark, Other, Chest };
+// Runtime icon ids for the embedded chest markers. Chosen clear of the game's
+// 1..~348 icon frames and Map for Goblins' imported ids.
+constexpr uint32_t CHEST_ICON_CLOSED = 910001;
+constexpr uint32_t CHEST_ICON_OPENED = 910002;
 struct Camera {
     float yawCos = 1;
     int32_t dummy0 = 0;
@@ -92,6 +97,7 @@ using MapConversionCache = std::map<std::pair<uintptr_t, uint32_t>, MapConversio
 class Data {
 public:
     void setShowOthers(bool show) { showOthers_.store(show, std::memory_order_relaxed); }
+    void setShowChests(bool show) { showChests_.store(show, std::memory_order_relaxed); }
     void update();
     [[nodiscard]] MapSnapshot snapshot() const;
 
@@ -101,10 +107,30 @@ private:
     uint64_t markerRefresh_ = 0;
     std::atomic_bool showOthers_{false};
     bool collectedOthers_ = false;
+    std::atomic_bool showChests_{false};
+    // Update-thread only: chest dataset loading and lot-flag table resolution
+    // are one-time work guarded by these.
+    bool collectedChests_ = false;
+    bool chestsFailed_ = false;
+    struct ChestEntry {
+        uint32_t lotId = 0;
+        uint32_t flagId = 0;
+        uint32_t rawMapId = 0;
+        float x = 0, z = 0;
+    };
+    std::vector<ChestEntry> chests_;
+    std::unordered_map<uint32_t, uint32_t> lotFlags_; // Resolved lot id -> live grant flag.
+    const void *lotTables_[2] = {nullptr, nullptr}; // ItemLotParam_map/_enemy, resolved lazily.
+    // Cheap fold of per-chest open bits; changing it invalidates the cached
+    // marker snapshot even though generation/rawMapId/viewModel are unchanged.
+    uint64_t chestStateHash_ = 0;
+    [[nodiscard]] bool loadChests();
+    void refreshChestLotFlags();
+    [[nodiscard]] uint64_t chestStateHash() const;
     // Update-thread only: conversion trees are static within a game context.
     MapConversionCache conversions_;
     uint64_t conversionGeneration_ = 0;
-    std::array<uint64_t, 7> diagnosticCounts_{}; // Update-thread only; log changed marker/resource counts.
+    std::array<uint64_t, 9> diagnosticCounts_{}; // Update-thread only; log changed marker/resource counts.
 };
 extern Data gData;
 [[nodiscard]] bool hiddenByGame();

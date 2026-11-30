@@ -101,4 +101,65 @@ bool decodeRuntimeIcon(const RuntimeIcon &source, IconRecipe &recipe, std::vecto
     return true;
 }
 
+bool decodeEmbeddedIcon(const EmbeddedIcon &source, IconRecipe &recipe, std::vector<uint8_t> &dds, size_t byteLimit) {
+    recipe = {};
+    dds.clear();
+    if (source.png.size() > 1024 * 1024)
+        return false;
+    int width = 0, height = 0, channels = 0;
+    // stb_image compiles only once here (STB_IMAGE_IMPLEMENTATION).
+    auto *pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc *>(source.png.data()), static_cast<int>(source.png.size()), &width, &height, &channels, 4);
+    if (!pixels || width <= 0 || height <= 0 || width > 1024 || height > 1024) {
+        if (pixels)
+            stbi_image_free(pixels);
+        return false;
+    }
+    size_t bytes = size_t(width) * height * 4;
+    if (byteLimit < 148 || bytes > byteLimit - 148) {
+        stbi_image_free(pixels);
+        return false;
+    }
+    dds.assign(148 + bytes, 0);
+    std::memcpy(dds.data() + 148, pixels, bytes);
+    stbi_image_free(pixels);
+    // Same header layout as decodeRuntimeIcon: DX10, R8G8B8A8_UNORM, no mips.
+    std::memcpy(dds.data(), "DDS ", 4);
+    auto put = [&](size_t offset, uint32_t value) { std::memcpy(dds.data() + offset, &value, sizeof(value)); };
+    put(4, 124);
+    put(8, 0x100F);
+    put(12, uint32_t(height));
+    put(16, uint32_t(width));
+    put(20, uint32_t(width) * 4);
+    put(28, 1);
+    put(76, 32);
+    put(80, 4);
+    put(84, 0x30315844); // DX10
+    put(108, 0x1000);
+    put(128, 28); // DXGI_FORMAT_R8G8B8A8_UNORM
+    put(132, 3);
+    put(140, 1);
+    IconLayer layer;
+    layer.width = uint32_t(width);
+    layer.height = uint32_t(height);
+    // Identity with a centering translation: bounds cover the drawn quad,
+    // computed from the matrix corners like the lossless2 path above.
+    layer.matrix = {1, 0, 0, 1, -width * .5f, -height * .5f};
+    layer.image = "mfg:" + std::to_string(source.id);
+    bool first = true;
+    for (auto corner: {Point{}, Point{float(width), 0}, Point{0, float(height)}, Point{float(width), float(height)}}) {
+        auto point = transform(layer.matrix, corner);
+        if (first) {
+            recipe.bounds = {point.x, point.y, point.x, point.y};
+            first = false;
+        } else {
+            recipe.bounds.left = std::min(recipe.bounds.left, point.x);
+            recipe.bounds.top = std::min(recipe.bounds.top, point.y);
+            recipe.bounds.right = std::max(recipe.bounds.right, point.x);
+            recipe.bounds.bottom = std::max(recipe.bounds.bottom, point.y);
+        }
+    }
+    recipe.layers.push_back(std::move(layer));
+    return true;
+}
+
 } // namespace er::minimap

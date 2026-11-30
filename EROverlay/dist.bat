@@ -46,6 +46,14 @@ if /i "%~1"=="Boss" (
     xcopy /y /e "src\boss\data\*" "dist\Boss\data\" || exit /b 1
 ) else (
     copy /y "deps\bcdec\LICENSE" "dist\Minimap\LICENSE_bcdec.txt" || exit /b 1
+    rem Chest markers read the Boss plugin's data folder (chest_coords.json,
+    rem chests.json and the two chest PNGs); ship them with Minimap.zip too so
+    rem a Minimap-only install still gets map markers.
+    mkdir "dist\Minimap\data\engUS" || exit /b 1
+    copy /y "src\boss\data\engUS\chest_coords.json" "dist\Minimap\data\engUS\" || exit /b 1
+    copy /y "src\boss\data\engUS\chests.json" "dist\Minimap\data\engUS\" || exit /b 1
+    copy /y "src\boss\data\engUS\chest_closed.png" "dist\Minimap\data\engUS\" || exit /b 1
+    copy /y "src\boss\data\engUS\chest_opened.png" "dist\Minimap\data\engUS\" || exit /b 1
 )
 pushd "dist\%~1" || exit /b 1
 7z a -tzip -r -mx=9 "..\%~1.zip" *

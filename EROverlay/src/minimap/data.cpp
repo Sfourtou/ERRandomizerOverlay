@@ -8,15 +8,21 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <numbers>
 #include <unordered_map>
+#include <unordered_set>
+
+#include <nlohmann/json.hpp>
 
 #include "data.hpp"
 #include "defs/BonfireWarpParam.h"
 #include "defs/WorldMapPointParam.h"
 #include "goblins.hpp"
 #include "layout.hpp"
+#include "params/param.hpp"
 #include "resources.hpp"
 #include "util/paramreader.hpp"
 
@@ -267,6 +273,121 @@ private:
 uint32_t rawMap(uint8_t area, uint8_t x, uint8_t z) { return (uint32_t(area) << 24) | (uint32_t(x) << 16) | (uint32_t(z) << 8); }
 } // namespace
 
+// Chest dataset loading: chest_coords.json supplies positions, chests.json the
+// per-lot dataset flag. Both live in the Boss plugin's data folder, shared by
+// every plugin through the module path. Load once, lazily, on the update
+// thread; missing files silently disable chest markers for the session.
+bool Data::loadChests() {
+    if (collectedChests_)
+        return !chests_.empty();
+    collectedChests_ = true;
+    std::wstring lang = api->configGetString("common.language", L"");
+    if (lang.empty())
+        lang = api->getGameLanguage();
+    std::wstring dir = std::wstring(api->getModulePath()) + L"\\data\\";
+    auto read = [&](const wchar_t *name) -> nlohmann::json {
+        std::ifstream ifs((dir + lang + L"\\" + name).c_str());
+        if (!ifs) {
+            // English fallback, matching the boss plugin's data loader.
+            lang = L"engUS";
+            ifs.open((dir + lang + L"\\" + name).c_str());
+            if (!ifs)
+                return {};
+        }
+        return nlohmann::json::parse(ifs, nullptr, false);
+    };
+    nlohmann::json coords = read(L"chest_coords.json"), dataset = read(L"chests.json");
+    if (!coords.is_object() || !coords.contains("chests") || !coords["chests"].is_array() || !dataset.is_array())
+        return false;
+    // The dataset tree nests chests at any depth; walk it and index lot ids.
+    std::unordered_map<uint64_t, uint32_t> flags;
+    std::function<void(const nlohmann::json &)> walk = [&](const nlohmann::json &node) {
+        if (node.is_array()) {
+            for (const auto &child: node)
+                walk(child);
+        } else if (node.is_object()) {
+            auto lot = node.find("lot_id"), flag = node.find("flag_id");
+            if (lot != node.end() && flag != node.end() && lot->is_number_unsigned() && flag->is_number_unsigned())
+                flags.emplace(lot->get<uint64_t>(), static_cast<uint32_t>(flag->get<uint64_t>()));
+            for (const auto &child: node.items())
+                walk(child.value());
+        }
+    };
+    walk(dataset);
+    chests_.reserve(coords["chests"].size());
+    for (const auto &chest: coords["chests"]) {
+        auto lot = chest.find("lot_id"), raw = chest.find("raw_map_id");
+        auto x = chest.find("x"), z = chest.find("z");
+        if (lot == chest.end() || !lot->is_number_unsigned() || lot->get<uint64_t>() > 0xFFFFFFFFu)
+            continue;
+        auto flag = flags.find(lot->get<uint64_t>());
+        if (flag == flags.end())
+            continue; // No dataset entry: the chest cannot be tracked reliably.
+        ChestEntry entry;
+        entry.lotId = static_cast<uint32_t>(lot->get<uint64_t>());
+        entry.flagId = flag->second;
+        entry.rawMapId = raw != chest.end() && raw->is_number_unsigned() && raw->get<uint64_t>() <= 0xFFFFFFFFu ? static_cast<uint32_t>(raw->get<uint64_t>()) : 0;
+        entry.x = x != chest.end() && x->is_number() ? x->get<float>() : 0;
+        entry.z = z != chest.end() && z->is_number() ? z->get<float>() : 0;
+        if (entry.rawMapId)
+            chests_.push_back(entry);
+    }
+    if (nativeApi && nativeApi->log) {
+        char line[120];
+        std::snprintf(line, sizeof(line), "minimap-chests loaded=%zu\n", chests_.size());
+        nativeApi->log(line);
+    }
+    return !chests_.empty();
+}
+
+// Mirror the boss plugin's ItemLotParam walk in miniature: the randomizer
+// rewrites each chest's vanilla lot row IN PLACE, so its own row's live
+// getItemFlagId (offset 0x80) is the open signal that follows randomization.
+// Tables are resolved once; rows are cached per lot id and re-read only when
+// the flag id changes. Guarded everywhere: missing tables degrade the chest
+// markers to dataset event flags only (vanilla permanent-flag chests 60xxx
+// then stay unopened until a live lot flag can be read).
+void Data::refreshChestLotFlags() {
+    if (!lotFlags_.empty())
+        return;
+    if (!lotTables_[0]) {
+        // api->paramFindTable returns a live regulation table or null; ER has no
+        // generic ItemLotParam, chests live in _map and aux rows in _enemy.
+        for (size_t i = 0; i < 2; ++i)
+            lotTables_[i] = api->paramFindTable(i == 0 ? L"ItemLotParam_map" : L"ItemLotParam_enemy");
+        if (!lotTables_[0] && !lotTables_[1])
+            return; // Regulation not loaded yet; retried on the next refresh.
+    }
+    // Walk each table once, keeping only rows for tracked lots (map wins on
+    // id collisions, matching the boss plugin's resolution order).
+    std::unordered_set<uint32_t> wanted;
+    for (const auto &chest: chests_)
+        wanted.insert(chest.lotId);
+    for (const auto *tablePtr: lotTables_) {
+        if (!tablePtr)
+            continue;
+        const auto *table = static_cast<const er::params::ParamTable *>(tablePtr);
+        for (uint16_t i = 0; i < table->count; ++i) {
+            const auto &entry = table->entries[i];
+            if (!wanted.contains(entry.paramId))
+                continue;
+            const auto *row = reinterpret_cast<const uint8_t *>(reinterpret_cast<uintptr_t>(table) + entry.offset);
+            uint32_t flag;
+            std::memcpy(&flag, row + 0x80, 4);
+            lotFlags_[entry.paramId] = flag; // operator[] keeps the earlier (_map) value.
+        }
+    }
+}
+
+uint64_t Data::chestStateHash() const {
+    // Order-independent fold of the open bits; a changed count/hash invalidates
+    // the cached marker snapshot so newly opened chests redraw promptly.
+    uint64_t hash = 0;
+    for (const auto &chest: chests_)
+        hash += (bool(flag(chest.flagId)) || lotFlags_.contains(chest.lotId)) ? chest.lotId : 0;
+    return hash;
+}
+
 bool hiddenByGame() {
     if (nativeApi && nativeApi->size >= offsetof(EROverlayNativeAPI, readDisplayState) + sizeof(nativeApi->readDisplayState) && nativeApi->readDisplayState) {
         ERDisplayState state{true, false};
@@ -280,6 +401,7 @@ bool hiddenByGame() {
 void Data::update() {
     MapSnapshot next;
     const bool showOthers = showOthers_.load(std::memory_order_relaxed);
+    const bool showChests = showChests_.load(std::memory_order_relaxed);
     if (hiddenByGame() || !nativeApi || !nativeApi->readMapState(&next.state)) {
         std::lock_guard lock(mutex_);
         snapshot_ = std::move(next);
@@ -312,10 +434,31 @@ void Data::update() {
         snapshot_ = std::move(next);
     };
     bool cached = false;
+    // Chest open state changes without generation/rawMapId/viewModel changing;
+    // fold it into the cached condition so opened chests redraw at once.
+    uint64_t nextChestHash = 0;
+    if (showChests && loadChests()) {
+        refreshChestLotFlags();
+        nextChestHash = chestStateHash();
+        // Publish the embedded chest icons once, alongside the dataset load.
+        // Missing PNGs disable chest markers silently (like missing data files).
+        if (!gResources.runtimeIcon(CHEST_ICON_CLOSED) || !gResources.runtimeIcon(CHEST_ICON_OPENED)) {
+            std::wstring dir = std::wstring(api->getModulePath()) + L"\\data\\" + L"engUS\\"; // Icons are language-independent.
+            auto readPng = [&](const wchar_t *name) -> std::vector<uint8_t> {
+                std::ifstream ifs((dir + name).c_str(), std::ios::binary);
+                return ifs ? std::vector<uint8_t>(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()) : std::vector<uint8_t>{};
+            };
+            auto closed = readPng(L"chest_closed.png"), opened = readPng(L"chest_opened.png");
+            if (!closed.empty() && !opened.empty()) {
+                std::array<EmbeddedIcon, 2> icons{{{CHEST_ICON_CLOSED, closed}, {CHEST_ICON_OPENED, opened}}};
+                (void)gResources.loadEmbeddedIcons(icons);
+            }
+        }
+    }
     {
         std::lock_guard lock(mutex_);
-        if (GetTickCount64() < markerRefresh_ && collectedOthers_ == showOthers && snapshot_.valid && snapshot_.state.generation == next.state.generation &&
-            snapshot_.state.rawMapId == next.state.rawMapId && snapshot_.state.viewModel == next.state.viewModel) {
+        if (GetTickCount64() < markerRefresh_ && collectedOthers_ == showOthers && collectedChests_ == showChests && chestStateHash_ == nextChestHash && snapshot_.valid &&
+            snapshot_.state.generation == next.state.generation && snapshot_.state.rawMapId == next.state.rawMapId && snapshot_.state.viewModel == next.state.viewModel) {
             next.roundtable = snapshot_.roundtable;
             next.homeIcon = snapshot_.homeIcon;
             next.decorations = snapshot_.decorations;
@@ -329,6 +472,8 @@ void Data::update() {
     }
     markerRefresh_ = GetTickCount64() + 200;
     collectedOthers_ = showOthers;
+    collectedChests_ = showChests;
+    chestStateHash_ = nextChestHash;
     auto decorations = std::make_shared<std::vector<DecorationInfo>>();
     size_t previousCount = 0;
     {
@@ -483,18 +628,43 @@ void Data::update() {
                 decorations->push_back(marker);
         }
     }
+    size_t visibleChests = 0, skippedChests = 0;
+    if (showChests && !chests_.empty()) {
+        // Chests' raw map ids are always m60/m61. m61 (DLC) chests belong to
+        // layer 2 only; m60 chests use both base layers so the converter's
+        // layer placement decides where each actually renders — the same
+        // convention the grace markers follow through their dispMask.
+        const uint32_t baseMaps = 1u | 2u;
+        for (const auto &chest: chests_) {
+            DecorationInfo marker;
+            marker.id = chest.lotId;
+            marker.iconId = (bool(flag(chest.flagId)) || lotFlags_.contains(chest.lotId)) ? CHEST_ICON_OPENED : CHEST_ICON_CLOSED;
+            marker.maps = (chest.rawMapId >> 24) == 61 ? (1u << 2) : baseMaps;
+            marker.source = DecorationSource::Chest;
+            marker.runtimeIcon = true;
+            if ((marker.maps & layout.mapMask) && converter.convert(chest.rawMapId, chest.x, chest.z, marker.x, marker.y)) {
+                decorations->push_back(marker);
+                ++visibleChests;
+            } else
+                ++skippedChests;
+        }
+        // Chest ids are lot ids (~10^9), far above native pin ids: appending
+        // after the points' descending sort keeps them underneath everything,
+        // matching the native pin layering.
+        std::ranges::sort(std::span(*decorations).subspan(decorations->size() - visibleChests), std::greater{}, &DecorationInfo::id);
+    }
     if (nativeApi->log) {
         uint64_t others = 0, missingIcons = 0;
         for (const auto &marker: *decorations) {
             others += marker.source == DecorationSource::Other;
             missingIcons += !(marker.runtimeIcon ? gResources.runtimeIcon(marker.iconId) : gResources.icon(marker.iconId));
         }
-        std::array<uint64_t, 7> counts{next.state.generation, pointRows, decorations->size() - pointStart, others, missingIcons, gResources.iconCount(), uint64_t(showOthers)};
+        std::array<uint64_t, 9> counts{next.state.generation, pointRows, decorations->size() - pointStart, others, missingIcons, gResources.iconCount(), uint64_t(showOthers), visibleChests, skippedChests};
         if (counts != diagnosticCounts_) {
-            char line[220];
-            std::snprintf(line, sizeof(line), "minimap-markers others=%d point-rows=%zu visible-points=%zu visible-others=%llu missing-icons=%llu recipes=%zu\n", showOthers,
-                          pointRows, decorations->size() - pointStart, static_cast<unsigned long long>(others), static_cast<unsigned long long>(missingIcons),
-                          gResources.iconCount());
+            char line[260];
+            std::snprintf(line, sizeof(line), "minimap-markers others=%d point-rows=%zu visible-points=%zu visible-others=%llu missing-icons=%llu recipes=%zu visible-chests=%zu skipped-chests=%zu\n",
+                          showOthers, pointRows, decorations->size() - pointStart, static_cast<unsigned long long>(others), static_cast<unsigned long long>(missingIcons),
+                          gResources.iconCount(), visibleChests, skippedChests);
             nativeApi->log(line);
             diagnosticCounts_ = counts;
         }

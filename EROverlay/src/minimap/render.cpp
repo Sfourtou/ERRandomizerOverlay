@@ -38,7 +38,9 @@ void Renderer::init(void *context, void *allocFunc, void *freeFunc, void *userDa
     landmarksKey_ = settings.landmarksKey;
     showLandmarks_ = settings.showLandmarks;
     showOthers_ = settings.showOthers;
+    showChests_ = settings.showChests;
     gData.setShowOthers(showOthers_);
+    gData.setShowChests(showChests_);
     borderColor_ = settings.borderColor;
     borderWidth_ = settings.borderWidth;
     presets_ = std::move(settings.presets);
@@ -389,13 +391,18 @@ void Renderer::renderContent(const MapSnapshot &snapshot) {
                 case MapLayer::Area:
                 case MapLayer::Item:
                 case MapLayer::Warp:
-                    if (layer == MapLayer::Warp ? !showGraces_ : !(showLandmarks_ || showOthers_))
+                    if (layer == MapLayer::Warp ? !showGraces_ : !(showLandmarks_ || showOthers_ || showChests_))
                         break;
                     for (const auto &marker: snapshot.decorations) {
                         auto markerLayer = marker.source == DecorationSource::Grace ? MapLayer::Warp : marker.areaIcon ? MapLayer::Area : MapLayer::Item;
                         if (markerLayer != layer || !(marker.maps & (1u << map)))
                             continue;
-                        bool visible = marker.source == DecorationSource::Grace ? showGraces_ : marker.source == DecorationSource::Landmark ? showLandmarks_ : showOthers_;
+                        // Chest markers have a dedicated setting instead of sharing
+                        // the landmark/other group switches.
+                        bool visible = marker.source == DecorationSource::Grace ? showGraces_
+                                       : marker.source == DecorationSource::Chest ? showChests_
+                                       : marker.source == DecorationSource::Landmark ? showLandmarks_
+                                                                                     : showOthers_;
                         if (!visible)
                             continue;
                         auto screen = screenPoint(marker.x, marker.y);
