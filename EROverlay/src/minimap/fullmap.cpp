@@ -60,6 +60,27 @@ bool FullscreenMapView::validateCursor(uintptr_t cursor) {
     return true;
 }
 
+// Full fingerprint for scan hits: rect fingerprint plus the live-open checks the
+// read path itself uses (open page areaNo and a bounded zoom). A bare rect match
+// proved insufficient: an unrelated self-referential object embedding
+// [0, 0, 10496, 10496] passed the rect alone and broke every later read.
+bool FullscreenMapView::validateCursorLive(uintptr_t cursor) {
+    if (!validateCursor(cursor))
+        return false;
+    uintptr_t area = pointer(cursor + 0xF0);
+    if (!area)
+        return false;
+    int32_t areaNo = -1;
+    float panX = 0, panY = 0, zoom = 0;
+    if (!read(area + 0x6E, areaNo) || !read(area + 0x378, panX) || !read(area + 0x37C, panY) || !read(area + 0x380, zoom))
+        return false;
+    if (areaNo != 0 && areaNo != 1 && areaNo != 10)
+        return false;
+    if (!finite(panX) || !finite(panY) || !std::isfinite(zoom) || zoom < 0.001f || zoom > 100.f)
+        return false;
+    return true;
+}
+
 bool FullscreenMapView::resolvePrimary(uintptr_t menu) {
     resolvePrimaryFailed_ = false;
     if (!menu) {
@@ -90,11 +111,39 @@ bool FullscreenMapView::resolvePrimary(uintptr_t menu) {
     return false;
 }
 
-// Fallback: scan committed PRIVATE writable memory for the cursor by its
-// build-independent fingerprint: an object whose +0xF0 points to a WorldMapArea
-// carrying the static full-map rect [0, 0, 10496, 10496] at +0x350. Unlike the
-// vtable scan this survives layout/RVA drift between game builds. Bounded to a
-// per-attempt budget; failures are retried with a delay.
+// Fallback A: the dialog owns the cursor — scan the dialog object itself (a few
+// KiB) for member pointers whose target passes the FULL live fingerprint. Small
+// search space, near-zero false positives. Preferred over the wide heap scan.
+bool FullscreenMapView::resolveByDialogScan(uintptr_t menu) {
+    if (!menu)
+        return false;
+    uintptr_t owner = menu;
+    if (nativeApi && nativeApi->readGameLayout) {
+        ERGameLayout layout{};
+        if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset))
+            owner = pointer(menu + layout.menuOwnerOffset) ?: menu;
+    }
+    if (!owner)
+        return false;
+    // The dialog embeds its children/controls; 0x8000 covers the goblins docs'
+    // dialog extents with margin. Only candidates inside the dialog's own
+    // allocation are checked (bounds are unknown, so cap the window).
+    for (uintptr_t offset = 0; offset < 0x8000; offset += 8) {
+        uintptr_t candidate = pointer(owner + offset);
+        if (!candidate || candidate < 0x10000 || candidate & 7)
+            continue;
+        if (validateCursorLive(candidate)) {
+            cursor_ = candidate;
+            area_ = pointer(cursor_ + 0xF0);
+            resolvedPath_ = 3;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Fallback B: scan committed PRIVATE writable memory for the cursor by its
+// build-independent fingerprint (rect + live-open checks). Bounded per attempt.
 bool FullscreenMapView::resolveByScan() {
     if (!imageBase_ || !imageSize_)
         return false;
@@ -125,21 +174,16 @@ bool FullscreenMapView::resolveByScan() {
                     std::memcpy(&candidate, buffer.data() + offset, sizeof(candidate));
                     if (candidate < 0x10000 || candidate & 7)
                         continue;
-                    // Cheap pre-filter: the object must point at something that
-                    // itself reads as a plausible heap pointer before the rect read.
+                    // Cheap pre-filter before the multi-read fingerprint.
                     uintptr_t area = pointer(candidate + 0xF0);
                     if (!area || area < 0x10000)
                         continue;
-                    float rect[4] = {};
-                    if (!read(area + 0x350, rect))
-                        continue;
-                    if (std::fabs(rect[0]) > RECT_TOLERANCE || std::fabs(rect[1]) > RECT_TOLERANCE ||
-                        std::fabs(rect[2] - MARKER_SPACE) > RECT_TOLERANCE || std::fabs(rect[3] - MARKER_SPACE) > RECT_TOLERANCE)
-                        continue;
-                    cursor_ = candidate;
-                    area_ = area;
-                    resolvedPath_ = 3;
-                    return true;
+                    if (validateCursorLive(candidate)) {
+                        cursor_ = candidate;
+                        area_ = area;
+                        resolvedPath_ = 3;
+                        return true;
+                    }
                 }
             }
         }
@@ -176,7 +220,7 @@ bool FullscreenMapView::resolve() {
         return false;
     nextResolveAttempt_ = GetTickCount64() + 2000;
     auto addresses = api->getGameAddresses();
-    bool ok = resolvePrimary(addresses.csMenuManImp) || resolveByScan();
+    bool ok = resolvePrimary(addresses.csMenuManImp) || resolveByDialogScan(addresses.csMenuManImp) || resolveByScan();
     if (ok && !loggedResolution_) {
         loggedResolution_ = true;
         // Log which path resolved, once per session.
@@ -211,7 +255,7 @@ bool FullscreenMapView::readView(FullscreenView &view) {
     view = {};
     // Revalidate the cached chain each read: a closed dialog frees the cursor
     // and a stale pointer must never be dereferenced deeper.
-    if (cursor_ && validateCursor(cursor_))
+    if (cursor_ && validateCursorLive(cursor_))
         area_ = pointer(cursor_ + 0xF0);
     if (!area_ && !resolve())
         return false;

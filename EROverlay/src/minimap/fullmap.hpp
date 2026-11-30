@@ -31,11 +31,15 @@ public:
 private:
     void reset();
     bool resolve();
-    // Validates that an object is a WorldMapCursorControl: its vtable matches
-    // the known cursor vtable and its WorldMapArea carries the static
-    // full-map rect [0, 0, 10496, 10496] at +0x350.
+    // Validates that an object is a WorldMapCursorControl: its WorldMapArea
+    // carries the static full-map rect [0, 0, 10496, 10496] at +0x350.
     bool validateCursor(uintptr_t cursor);
+    // Full fingerprint for scan hits: rect plus live-open checks (page areaNo
+    // in {0, 1, 10}, bounded pan/zoom). A bare rect match accepted an unrelated
+    // self-referential object and broke every later read.
+    bool validateCursorLive(uintptr_t cursor);
     bool resolvePrimary(uintptr_t menu);
+    bool resolveByDialogScan(uintptr_t menu);
     bool resolveByScan();
 
     uintptr_t cursor_ = 0;
