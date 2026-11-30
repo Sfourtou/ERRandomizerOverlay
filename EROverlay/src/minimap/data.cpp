@@ -449,19 +449,25 @@ void Data::update() {
         nextChestHash = chestStateHash();
         // Publish the embedded chest icons once, alongside the dataset load.
         // Missing PNGs disable chest markers silently (like missing data files).
+        // The decode failure is retried a bounded number of times, then logged
+        // once — the icons cannot appear without a successful decode.
         if (!gResources.runtimeIcon(CHEST_ICON_CLOSED) || !gResources.runtimeIcon(CHEST_ICON_OPENED)) {
-            std::wstring dir = std::wstring(api->getModulePath()) + L"\\data\\" + L"engUS\\"; // Icons are language-independent.
-            auto readPng = [&](const wchar_t *name) -> std::vector<uint8_t> {
-                std::ifstream ifs((dir + name).c_str(), std::ios::binary);
-                return ifs ? std::vector<uint8_t>(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()) : std::vector<uint8_t>{};
-            };
-            auto closed = readPng(L"chest_closed.png"), opened = readPng(L"chest_opened.png");
-            if (!closed.empty() && !opened.empty()) {
-                std::array<EmbeddedIcon, 2> icons{{{CHEST_ICON_CLOSED, closed}, {CHEST_ICON_OPENED, opened}}};
-                if (!gResources.loadEmbeddedIcons(icons))
-                    std::fprintf(stderr, "[Minimap] chest icons failed to decode (data/engUS/chest_closed.png + chest_opened.png)\n");
-            } else
-                std::fprintf(stderr, "[Minimap] chest icon PNGs missing in data/engUS (markers disabled)\n");
+            if (chestIconRetries_ < 3) {
+                ++chestIconRetries_;
+                std::wstring dir = std::wstring(api->getModulePath()) + L"\\data\\" + L"engUS\\"; // Icons are language-independent.
+                auto readPng = [&](const wchar_t *name) -> std::vector<uint8_t> {
+                    std::ifstream ifs((dir + name).c_str(), std::ios::binary);
+                    return ifs ? std::vector<uint8_t>(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()) : std::vector<uint8_t>{};
+                };
+                auto closed = readPng(L"chest_closed.png"), opened = readPng(L"chest_opened.png");
+                if (!closed.empty() && !opened.empty()) {
+                    std::array<EmbeddedIcon, 2> icons{{{CHEST_ICON_CLOSED, closed}, {CHEST_ICON_OPENED, opened}}};
+                    if (!gResources.loadEmbeddedIcons(icons))
+                        std::fprintf(stderr, "[Minimap] chest icons failed to decode (data/engUS/chest_closed.png + chest_opened.png); retrying %d more time(s)\n", 3 - chestIconRetries_);
+                } else if (chestIconRetries_ == 3) {
+                    std::fprintf(stderr, "[Minimap] chest icon PNGs missing in data/engUS (markers disabled)\n");
+                }
+            }
         }
     }
     {

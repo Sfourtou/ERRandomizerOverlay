@@ -112,6 +112,7 @@ private:
     // are one-time work guarded by these.
     bool collectedChests_ = false;
     bool chestsFailed_ = false;
+    int chestIconRetries_ = 0;
     struct ChestEntry {
         uint32_t lotId = 0;
         uint32_t flagId = 0;

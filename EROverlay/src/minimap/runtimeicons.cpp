@@ -5,8 +5,11 @@
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_ZLIB
-#define STBI_SUPPORT_ZLIB
+// PNG only: the runtime icon path decodes raw zlib itself (stbi_zlib_decode_buffer);
+// embedded icons are PNGs. STBI_ONLY_ZLIB (used before) EXCLUDES the PNG decoder
+// (stb_image docs: any _ONLY_ list without PNG disables it) and made every embedded
+// icon fail with "unknown image type".
+#define STBI_ONLY_PNG
 #include "../stb_image.h"
 
 #include "runtimeicons.hpp"
