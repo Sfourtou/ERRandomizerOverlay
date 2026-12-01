@@ -525,8 +525,11 @@ void Renderer::renderFullscreenChests(const MapSnapshot &snapshot) {
         for (const auto &marker: snapshot.decorations) {
             if (marker.source != DecorationSource::Chest || !(marker.maps & layerMask))
                 continue;
-            float screenX = (marker.x * view.zoom - view.panX) * scaleX;
-            float screenY = (marker.y * view.zoom - view.panY) * scaleY;
+            // Game formula (live-confirmed): screen = zoom * mapPos - pan.
+            // Marker coords are in the 0..10496 canvas space; pan/zoom are the
+            // area's screen-local canvas px read from the live area object.
+            float screenX = (view.zoom * marker.x - view.panX) * scaleX;
+            float screenY = (view.zoom * marker.y - view.panY) * scaleY;
             if (!std::isfinite(screenX) || !std::isfinite(screenY))
                 continue;
             if (screenX < -half || screenY < -half || screenX > realW + half || screenY > realH + half)
