@@ -430,6 +430,21 @@ bool FullscreenMapView::readView(FullscreenView &view) {
 void FullscreenMapView::update() {
     if (!api)
         return;
+    // State heartbeat: every 10 s while nothing is resolved, one line that
+    // names the current blocker. A silent feature is undiagnosable.
+    auto now = GetTickCount64();
+    if (!area_ && now >= nextResolveAttempt_) {
+        static const char *lastReason = nullptr;
+        const char *reason = gHookState.installed.load(std::memory_order_acquire) ? "hover hook installed, waiting for map open"
+                             : gHookState.patternFailed.load(std::memory_order_acquire)      ? "hover AOB not found in this build"
+                                                                                             : "resolving";
+        if (reason != lastReason) {
+            lastReason = reason;
+            char line[160];
+            std::snprintf(line, sizeof(line), "fullscreen-map state: %s", reason);
+            log(line);
+        }
+    }
     FullscreenView view;
     view.areaNo = -1;
     auto refresh = [&]() {

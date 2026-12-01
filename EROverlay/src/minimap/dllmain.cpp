@@ -7,6 +7,7 @@
 #include "api.h"
 
 #define WIN32_LEAN_AND_MEAN
+#include <cstdio>
 #include <windows.h>
 
 EROverlayAPI *api;
@@ -21,6 +22,11 @@ int init(EROverlayAPI *erOverlayAPI) {
     er::minimap::nativeApi = getNative ? getNative(1) : nullptr;
     if (er::minimap::nativeApi && (er::minimap::nativeApi->size < ER_NATIVE_API_V1_SIZE || er::minimap::nativeApi->version != 1))
         er::minimap::nativeApi = nullptr;
+
+    // Lifecycle heartbeat: proves this exact build is loaded and the plugin
+    // entry points are wired, independent of any game-memory feature.
+    std::fprintf(stderr, "[Minimap] plugin v1.9.4 alive (update thread will report fullscreen-map state)\n");
+    std::fflush(stderr);
 
     return 0;
 }
