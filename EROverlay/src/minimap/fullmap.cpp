@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@ namespace {
 constexpr float MARKER_SPACE = 10496.f; // Static full-map canvas rect at +0x350.
 constexpr float RECT_TOLERANCE = 1.f;
 constexpr float PAGE_TOLERANCE = 16.f;
+constexpr size_t DIALOG_BYTES = 0x4000; // Dialog object extents (area at +0x27D8).
 
 bool readBytes(uintptr_t address, void *value, size_t bytes) {
     SIZE_T copied = 0;
@@ -45,69 +47,75 @@ bool finite(float value) { return std::isfinite(value) && std::fabs(value) < 1e7
 
 void log(const char *line) { std::fprintf(stderr, "[Minimap] %s\n", line); }
 
-// MSVC RTTI: read the type name of the object a vtable belongs to. A vtable
-// pointer is preceded by its CompleteObjectLocator, whose TypeDescriptor is
-// image-relative — so a candidate vtable yields ".?AVWorldMapArea@CS@@"
-// without any build-specific address.
-template<size_t N>
-bool vtableTypeName(uintptr_t vtable, char (&name)[N]) {
+// MSVC RTTI (64-bit): a vtable pointer is preceded by its
+// CompleteObjectLocator; the COL's TypeDescriptor is image-relative (RVA).
+// Reading the type name through the game's own PE relocation data is
+// build-independent — no version-specific vtable addresses involved.
+bool typeName(uintptr_t vtable, uintptr_t imageBase, char (&name)[96]) {
     if (vtable < sizeof(uintptr_t))
         return false;
     uintptr_t locator = 0;
     if (!read(vtable - sizeof(uintptr_t), locator))
         return false;
-    std::array<uint32_t, 6> col{};
-    if (!read(locator, col) || col[0] != 1 || !col[5] || !col[3] || locator < col[5])
+    // 64-bit COL: signature(4) offset(4) cdOffset(4) tdRva(4) classDescriptorRva(4) selfRva(4).
+    uint32_t col[6] = {};
+    if (!read(locator, col) || col[0] != 1 || !col[3])
         return false;
-    // TypeDescriptor name follows its two vftable pointers (+16), matching
-    // menuTypeMatches() in the minimap's own RTTI reader.
-    return read(locator - col[5] + col[3] + 16, name) && name[0] == '.' && name[1] == '?' && name[2] == 'A' && (name[3] == 'V' || name[3] == 'U');
+    // TypeDescriptor name follows its two image-relative vftable pointers.
+    if (!read(imageBase + col[3] + 16, name))
+        return false;
+    return name[0] == '.' && name[1] == '?' && name[2] == 'A' && (name[3] == 'V' || name[3] == 'U');
+}
+
+bool matches(const char (&name)[96], const char *literal) {
+    return std::strncmp(name, literal, sizeof(name)) == 0;
 }
 } // namespace
 
-// Build-independent vtable anchor: walk the game image for the WorldMapArea
-// vftable whose RTTI type name matches, then record every candidate so the
-// scan can recognize instances on this exact build. The image is chunk-read
-// once (a per-pointer ReadProcessMemory walk over ~64 MiB would take minutes).
+// Locates the WorldMapArea / WorldMapDialog TypeDescriptors by scanning the
+// game image for their RTTI names; stores the descriptor RVAs (used later to
+// validate instances) and the vtables that reference them.
 bool FullscreenMapView::buildVtableAnchor() {
-    if (vftables_.empty()) {
+    if (areaTdRvas_.empty()) {
         if (anchorFailed_)
             return false;
         constexpr size_t CHUNK = 4u << 20;
-        constexpr size_t MAX_CANDIDATES = 16;
         std::vector<uint8_t> buffer(CHUNK);
+        // Pass 1: TypeDescriptors — their name literal sits at td+16, and a
+        // descriptor is a {vftable ptr, spare ptr, name} structure. Any
+        // pointer pair followed by the name works as a finder.
+        std::vector<uint32_t> areaTd, dialogTd;
         for (uintptr_t base = imageBase_; base < imageBase_ + imageSize_; base += CHUNK) {
             size_t bytes = static_cast<size_t>(std::min<uint64_t>(CHUNK, imageBase_ + imageSize_ - base));
             if (!readBytes(base, buffer.data(), bytes))
                 break;
-            for (size_t offset = 0; offset + sizeof(uintptr_t) <= bytes; offset += alignof(uintptr_t)) {
-                uintptr_t vtable;
-                std::memcpy(&vtable, buffer.data() + offset, sizeof(vtable));
-                if (vtable < imageBase_ || vtable >= imageBase_ + imageSize_)
+            for (size_t offset = 0; offset + 96 <= bytes; offset += alignof(uintptr_t)) {
+                if (std::memcmp(buffer.data() + offset, ".?AV", 4) != 0)
                     continue;
-                char name[64]{};
-                if (!vtableTypeName(vtable, name))
-                    continue;
-                if (std::strncmp(name, ".?AVWorldMapArea@CS@@", sizeof(name)) == 0) {
-                    vftables_.push_back(vtable);
-                    if (vftables_.size() >= MAX_CANDIDATES)
-                        break;
-                }
+                char name[96]{};
+                std::memcpy(name, buffer.data() + offset, 95);
+                name[95] = 0;
+                if (matches(name, ".?AVWorldMapArea@CS@@") || matches(name, ".?AVWorldMapDialog@@"))
+                    // The descriptor starts 16 bytes before its name.
+                    (matches(name, ".?AVWorldMapArea@CS@@") ? areaTd : dialogTd).push_back(static_cast<uint32_t>(base + offset - 16 - imageBase_));
             }
-            if (vftables_.size() >= MAX_CANDIDATES)
-                break;
         }
-        if (vftables_.empty()) {
+        if (areaTd.empty()) {
             anchorFailed_ = true;
-            log("fullscreen-map RTTI anchor failed: WorldMapArea vtable not found in image");
+            log("fullscreen-map RTTI anchor failed: WorldMapArea type descriptor not found in image");
             return false;
         }
+        areaTdRvas_ = areaTd;
+        dialogTdRvas_ = dialogTd;
+        // Diagnostics: report what was found, once per session.
+        char line[128];
+        std::snprintf(line, sizeof(line), "fullscreen-map RTTI anchor: area-td=%zu dialog-td=%zu", areaTd.size(), dialogTd.size());
+        log(line);
     }
-    return !vftables_.empty();
+    return !areaTdRvas_.empty();
 }
 
-// The live area carries the static full-map canvas rect at +0x350 (shared
-// with the template instance, so it alone cannot pick the live object).
+// Static full-map canvas rect at +0x350 (shared by template and live area).
 bool FullscreenMapView::validateArea(uintptr_t area) const {
     if (!area)
         return false;
@@ -132,28 +140,68 @@ bool FullscreenMapView::readAreaState(uintptr_t area, int32_t &page, float &panX
     return page >= -1 && page <= 11 && finite(panX) && finite(panY) && std::isfinite(zoom) && zoom >= 0.001f && zoom <= 100.f;
 }
 
-bool FullscreenMapView::resolveChains(uintptr_t menu) {
+// Live viewport signature: the visible rect must be a real sub-rect of the
+// canvas (the template carries the full canvas or zeros, never a window).
+bool FullscreenMapView::looksLive(uintptr_t area, bool requireOpenPage) const {
+    int32_t page = -1;
+    float panX = 0, panY = 0, zoom = 0, visible[4] = {};
+    if (!readAreaState(area, page, panX, panY, zoom, visible))
+        return false;
+    if (std::fabs(visible[2] - visible[0]) < PAGE_TOLERANCE || std::fabs(visible[3] - visible[1]) < PAGE_TOLERANCE || visible[0] < -PAGE_TOLERANCE ||
+        visible[1] < -PAGE_TOLERANCE || visible[2] > MARKER_SPACE + PAGE_TOLERANCE || visible[3] > MARKER_SPACE + PAGE_TOLERANCE)
+        return false;
+    if (requireOpenPage && page < 0)
+        return false;
+    return true;
+}
+
+// True when the object's primary vtable names one of the given TypeDescriptor
+// RVAs (vtable -> CompleteObjectLocator -> tdRva).
+bool FullscreenMapView::isA(uintptr_t object, const std::vector<uint32_t> &tdRvas) const {
+    if (!object)
+        return false;
+    uintptr_t vtable = 0;
+    if (!read(object, vtable) || vtable < sizeof(uintptr_t))
+        return false;
+    uintptr_t locator = 0;
+    if (!read(vtable - sizeof(uintptr_t), locator))
+        return false;
+    uint32_t col[6] = {};
+    if (!read(locator, col) || col[0] != 1)
+        return false;
+    return std::find(tdRvas.begin(), tdRvas.end(), col[3]) != tdRvas.end();
+}
+
+// Primary: CSMenuMan's inline root dialog stack — the same structure the
+// display-state reader walks for LogoMenu roots. WorldMapDialog roots are
+// pushed while the map is open and give the live area at +0x27D8.
+bool FullscreenMapView::resolveRoots(uintptr_t menu) {
     if (!menu)
         return false;
-    uintptr_t candidates[2] = {pointer(menu + 0x2DB0), 0};
-    if (nativeApi && nativeApi->readGameLayout) {
-        ERGameLayout layout{};
-        if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset)) {
-            uintptr_t owner = pointer(menu + layout.menuOwnerOffset);
-            if (owner)
-                candidates[1] = pointer(owner + 0x2DB0);
+    constexpr uint32_t ROOTS = 0x30;
+    auto end = DIALOG_BYTES - sizeof(uintptr_t); // Bounded scan of the menu object.
+    for (uintptr_t slot = ROOTS; slot <= end; slot += sizeof(uintptr_t)) {
+        uintptr_t root = 0;
+        if (!read(menu + slot, root))
+            return false;
+        if (!root || root < 0x10000 || (root & 7))
+            continue;
+        if (isA(root, dialogTdRvas_)) {
+            uintptr_t area = pointer(root + 0x27D8);
+            if (area && validateArea(area) && looksLive(area, false)) {
+                dialog_ = root;
+                area_ = area;
+                resolvedByRoots_ = true;
+                return true;
+            }
         }
-    }
-    for (size_t i = 0; i < std::size(candidates); ++i) {
-        if (candidates[i] && validateArea(candidates[i]))
-            return candidates[i] != 0;
     }
     return false;
 }
 
-// RTTI-anchored heap scan for live CS::WorldMapArea instances. Instances may
-// be freed and reallocated on every map open; the scan cursor persists across
-// calls so resumption does not rescan the same memory.
+// Fallback: bounded private-memory heap scan for live CS::WorldMapArea
+// instances. The scan cursor persists across calls so resumed attempts do not
+// rescan the same memory.
 bool FullscreenMapView::resolveScan() {
     if (!imageBase_ || !imageSize_ || !buildVtableAnchor())
         return false;
@@ -187,18 +235,7 @@ bool FullscreenMapView::resolveScan() {
                     // Cheap pre-filter before the multi-read fingerprint.
                     if (!validateArea(candidate))
                         continue;
-                    int32_t page = -1;
-                    float panX = 0, panY = 0, zoom = 0, visible[4] = {};
-                    if (!readAreaState(candidate, page, panX, panY, zoom, visible))
-                        continue;
-                    // Live viewport signature: the visible rect must be a
-                    // proper sub-rect of the canvas — a template carries the
-                    // default full canvas or zeros, never a real window.
-                    if (std::fabs(visible[2] - visible[0]) < PAGE_TOLERANCE || std::fabs(visible[3] - visible[1]) < PAGE_TOLERANCE ||
-                        visible[0] < -PAGE_TOLERANCE || visible[1] < -PAGE_TOLERANCE || visible[2] > MARKER_SPACE + PAGE_TOLERANCE ||
-                        visible[3] > MARKER_SPACE + PAGE_TOLERANCE)
-                        continue;
-                    if (std::find(candidates_.begin(), candidates_.end(), candidate) == candidates_.end())
+                    if (looksLive(candidate, false) && std::find(candidates_.begin(), candidates_.end(), candidate) == candidates_.end())
                         candidates_.push_back(candidate);
                 }
             }
@@ -237,24 +274,24 @@ bool FullscreenMapView::parseImage() {
     return true;
 }
 
-void FullscreenMapView::pickCandidate() {
-    // Prefer the instance that already reports a live-open page (0/1/10/11);
-    // keep the template instance deprioritized so it never wins selection.
+// Prefer an open-page instance; fall back to any live candidate. The template
+// is deprioritized permanently after first rejection.
+bool FullscreenMapView::select() {
+    candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
+                                     [&](uintptr_t candidate) {
+                                         return candidate == rejectedArea_ || !validateArea(candidate) || !looksLive(candidate, false);
+                                     }),
+                      candidates_.end());
     for (uintptr_t candidate : candidates_) {
         int32_t page = -1;
         float panX = 0, panY = 0, zoom = 0, visible[4] = {};
-        if (readAreaState(candidate, page, panX, panY, zoom, visible) && (page == 0 || page == 1 || page == 10 || page == 11) && candidate != rejectedArea_) {
+        if (readAreaState(candidate, page, panX, panY, zoom, visible) && page >= 0) {
             area_ = candidate;
-            return;
+            return true;
         }
     }
-    for (uintptr_t candidate : candidates_) {
-        if (candidate != rejectedArea_) {
-            area_ = candidate;
-            return;
-        }
-    }
-    area_ = 0;
+    area_ = candidates_.empty() ? 0 : candidates_.front();
+    return area_ != 0;
 }
 
 bool FullscreenMapView::resolve() {
@@ -263,48 +300,18 @@ bool FullscreenMapView::resolve() {
     if (GetTickCount64() < nextResolveAttempt_)
         return false;
     nextResolveAttempt_ = GetTickCount64() + 2000;
-    if (!parseImage())
+    if (!parseImage() || !buildVtableAnchor())
         return false;
-    // Fast path: menu-chain instances. On builds where the chain holds the
-    // live dialog area this resolves without scanning; when the chain serves
-    // the template (pan/zoom/visible never move), the viewport-read check
-    // rejects it and the RTTI scan takes over.
-    bool chained = false;
-    if (resolveChains(api->getGameAddresses().csMenuManImp)) {
-        candidates_.push_back(pointer(api->getGameAddresses().csMenuManImp + 0x2DB0));
-        if (nativeApi && nativeApi->readGameLayout) {
-            ERGameLayout layout{};
-            if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset)) {
-                uintptr_t owner = pointer(api->getGameAddresses().csMenuManImp + layout.menuOwnerOffset);
-                if (owner) {
-                    uintptr_t chainedArea = pointer(owner + 0x2DB0);
-                    if (chainedArea)
-                        candidates_.push_back(chainedArea);
-                }
-            }
-        }
-        chained = !candidates_.empty();
-    }
-    bool ok = (pickCandidate(), area_ != 0);
+    bool ok = resolveRoots(api->getGameAddresses().csMenuManImp);
     if (!ok)
-        ok = resolveScan() && (pickCandidate(), area_ != 0);
+        ok = resolveScan() && select();
+    else
+        select();
     if (ok) {
-        // Reject the template permanently: an instance whose viewport reads
-        // as canvas-wide defaults is not live.
-        int32_t page = -1;
-        float panX = 0, panY = 0, zoom = 0, visible[4] = {};
-        for (uintptr_t candidate : candidates_) {
-            if (candidate == area_)
-                continue;
-            if (readAreaState(candidate, page, panX, panY, zoom, visible) && (std::fabs(visible[2] - visible[0]) < PAGE_TOLERANCE || std::fabs(visible[3] - visible[1]) < PAGE_TOLERANCE))
-                rejectedArea_ = candidate;
-        }
-        if (!loggedChain_ && chained) {
-            loggedChain_ = true;
-            log("fullscreen-map area resolved (menu chain, live-checked)");
-        } else if (!loggedScan_ && !chained) {
-            loggedScan_ = true;
-            log("fullscreen-map area resolved (RTTI scan)");
+        resolutionTick_ = GetTickCount64();
+        if (!loggedResolution_) {
+            loggedResolution_ = true;
+            log(resolvedByRoots_ ? "fullscreen-map area resolved (menu root stack)" : "fullscreen-map area resolved (RTTI heap scan)");
         }
     } else {
         ++resolveFailures_;
@@ -320,8 +327,9 @@ bool FullscreenMapView::resolve() {
 
 void FullscreenMapView::reset() {
     area_ = 0;
+    dialog_ = 0;
     // Keep candidates_: map-open reallocation usually returns the same
-    // addresses; the selection revalidates each candidate every read anyway.
+    // addresses; select() revalidates each candidate every read anyway.
 }
 
 bool FullscreenMapView::readView(FullscreenView &view) {
@@ -344,19 +352,74 @@ bool FullscreenMapView::readView(FullscreenView &view) {
     };
     if (valid())
         return true;
+    // Re-resolve when the dialog was replaced (every map open) or the area
+    // read went stale. Roots are tried first, then the scan.
     if (!resolve())
         return false;
-    pickCandidate();
     if (!valid()) {
         if (viewReadFailures_ < 5) {
             ++viewReadFailures_;
             char line[160];
-            std::snprintf(line, sizeof(line), "fullscreen-map viewport read rejected: area=%llx", static_cast<unsigned long long>(area_));
+            std::snprintf(line, sizeof(line), "fullscreen-map viewport read rejected: area=%llx dialog=%llx", static_cast<unsigned long long>(area_),
+                          static_cast<unsigned long long>(dialog_));
             log(line);
         }
         return reset(), false;
     }
+    // Bounded post-resolution diagnostics: diff the live area and its dialog
+    // root for ~14 s (7 probes) so layout drift on this build shows up early.
+    if (GetTickCount64() - resolutionTick_ <= 14000 && GetTickCount64() >= nextDiffTick_) {
+        nextDiffTick_ = GetTickCount64() + 2000;
+        runDiffProbe(area_, dialog_);
+    }
     return true;
+}
+
+// Diagnostic: snapshot the area and dialog objects; log only the dwords that
+// changed between consecutive snapshots (offset + hex + float view).
+void FullscreenMapView::runDiffProbe(uintptr_t area, uintptr_t dialog) {
+    const uintptr_t targets[2] = {area, dialog};
+    constexpr size_t bytesFor[2] = {0x1000, 0x400};
+    for (size_t slot = 0; slot < 2; ++slot) {
+        DiffSnapshot &snap = diffSnapshot_[slot];
+        uintptr_t target = targets[slot];
+        if (!target || target < 0x10000) {
+            snap.base = 0;
+            continue;
+        }
+        std::vector<uint8_t> next(bytesFor[slot]);
+        if (!readBytes(target, next.data(), next.size())) {
+            snap.base = 0;
+            continue;
+        }
+        if (snap.base == target && snap.data.size() == next.size()) {
+            char line[1024];
+            int written = 0, changes = 0;
+            for (size_t offset = 0; offset + 4 <= next.size(); offset += 4) {
+                uint32_t prev, cur;
+                std::memcpy(&prev, snap.data.data() + offset, 4);
+                std::memcpy(&cur, next.data() + offset, 4);
+                if (prev == cur)
+                    continue;
+                ++changes;
+                float prevF, curF;
+                std::memcpy(&prevF, &prev, 4);
+                std::memcpy(&curF, &cur, 4);
+                int n = std::snprintf(line + written, sizeof(line) - static_cast<size_t>(written), "%s+0x%zx:%08x(%g>%g)", changes > 1 ? " " : "", offset, cur, prevF, curF);
+                if (n < 0 || static_cast<size_t>(n) >= sizeof(line) - static_cast<size_t>(written))
+                    break;
+                written += n;
+            }
+            if (changes) {
+                char header[96];
+                std::snprintf(header, sizeof(header), "fullscreen-map diff slot=%zu(%s) base=%llx changed=%d: %s", slot, slot == 0 ? "area" : "dialog",
+                              static_cast<unsigned long long>(target), changes, line);
+                log(header);
+            }
+        }
+        snap.base = target;
+        snap.data = std::move(next);
+    }
 }
 
 } // namespace er::minimap

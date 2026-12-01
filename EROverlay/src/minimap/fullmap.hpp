@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace er::minimap {
@@ -23,17 +24,18 @@ struct FullscreenView {
 };
 
 // Resolves the live WorldMapArea per session and re-reads the viewport values
-// on demand. Resolution is build-independent: the vtable anchor is derived
-// from the object's own RTTI type name inside the game image, then committed
-// private memory is scanned for instances. Every dereference is guarded
-// (ReadProcessMemory) and every value sanity-bounded; an invalid read or a
-// stale pointer makes readView() return an invalid view for that frame, never
-// crash.
+// on demand. Resolution is build-independent: TypeDescriptors are located by
+// their RTTI type names inside the game image, live instances are found via
+// the menu root stack (WorldMapDialog) or a bounded heap scan, and every
+// candidate is live-validated (real visible sub-rect, open page). Every
+// dereference is guarded (ReadProcessMemory) and every value sanity-bounded;
+// an invalid read or a stale pointer makes readView() return an invalid view
+// for that frame, never crash.
 class FullscreenMapView {
 public:
-    // Re-reads the cursor chain and viewport state; resolves lazily when the
-    // session chain was never resolved or went stale. Returns a bounded,
-    // validated view or an invalid one.
+    // Re-reads the viewport state; resolves lazily when the session chain was
+    // never resolved or went stale. Returns a bounded, validated view or an
+    // invalid one.
     bool readView(FullscreenView &view);
 
 private:
@@ -42,36 +44,46 @@ private:
         std::vector<uint8_t> data;
     };
     void reset();
-    bool resolve();
     bool parseImage();
-    // Fast path: the menu-chain cursor's area member, live-validated. On
-    // builds where it holds the live dialog area this avoids the scan; the
-    // template instance fails selection and the scan takes over.
-    bool resolveChains(uintptr_t menu);
-    // RTTI-anchored scan: derive the WorldMapArea vtable from the game image's
-    // own type info, then scan committed private memory for instances.
-    bool resolveScan();
+    // Locates the WorldMapArea/WorldMapDialog TypeDescriptors by their RTTI
+    // names in the game image; records their RVAs for instance validation.
     bool buildVtableAnchor();
-    bool validateArea(uintptr_t area) const; // Static canvas-rect fingerprint at +0x350.
+    bool resolve();
+    // Primary: CSMenuMan's root dialog stack, matching the display-state
+    // reader; a root whose RTTI is WorldMapDialog yields its live area.
+    bool resolveRoots(uintptr_t menu);
+    // Fallback: bounded private-memory heap scan for live instances.
+    bool resolveScan();
+    // True when the object's primary vtable names one of the given types
+    // (vtable -> CompleteObjectLocator -> TypeDescriptor RVA).
+    bool isA(uintptr_t object, const std::vector<uint32_t> &tdRvas) const;
+    // Static canvas-rect fingerprint at +0x350 (shared with the template).
+    bool validateArea(uintptr_t area) const;
     bool readAreaState(uintptr_t area, int32_t &page, float &panX, float &panY, float &zoom, float visible[4]) const;
-    void pickCandidate();
-    void runDiffProbe(uintptr_t area);
+    // Live viewport signature: real visible sub-rect of the canvas, sane
+    // pan/zoom, optionally an open page. The template never passes this.
+    bool looksLive(uintptr_t area, bool requireOpenPage) const;
+    bool select();
+    // Diagnostic: bounded diff dump of the live area and dialog root right
+    // after resolution, to catch per-build layout drift early.
+    void runDiffProbe(uintptr_t area, uintptr_t dialog);
 
     uintptr_t area_ = 0;
+    uintptr_t dialog_ = 0;
     std::vector<uintptr_t> candidates_;
-    uintptr_t rejectedArea_ = 0; // Template-default instance to deprioritize.
-    std::vector<uintptr_t> vftables_;
-    uintptr_t scanCursor_ = 0;   // Persistent private-memory scan cursor.
+    uintptr_t rejectedArea_ = 0;   // Template-default instance to deprioritize.
+    std::vector<uint32_t> areaTdRvas_, dialogTdRvas_;
+    std::vector<std::string> anchorNames_; // Diagnostics: matched RTTI names.
+    bool anchorFailed_ = false;
+    bool resolvedByRoots_ = false;
+    bool loggedResolution_ = false;
+    uintptr_t scanCursor_ = 0;     // Persistent private-memory scan cursor.
     uintptr_t imageBase_ = 0;
     uintptr_t imageSize_ = 0;
-    bool anchorFailed_ = false;
-    bool loggedChain_ = false;
-    bool loggedScan_ = false;
-    bool loggedRotation_ = false;
-    int defaultReads_ = 0;         // Consecutive template-default viewport reads.
+    uint64_t resolutionTick_ = 0;  // Probe window start (first success).
+    int viewReadFailures_ = 0;     // Diagnostic: log the first rejected reads.
     uint64_t resolveFailures_ = 0; // Diagnostic: bounded-rate failure logging.
-    int viewReadFailures_ = 0;     // Diagnostic: log the first rejected area reads.
-    DiffSnapshot diffSnapshot_[3];
+    DiffSnapshot diffSnapshot_[2];
     uint64_t nextDiffTick_ = 0;
     uint64_t nextResolveAttempt_ = 0;
 };
