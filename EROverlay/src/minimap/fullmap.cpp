@@ -308,23 +308,28 @@ bool FullscreenMapView::readView(FullscreenView &view) {
 void FullscreenMapView::runDiffProbe(uintptr_t area) {
     if (!api)
         return;
-    // Snapshot targets: the area object (viewport holder), the cursor, and the
-    // dialog owner — pan/zoom may live in any of them on this build.
-    uintptr_t targets[3] = {area, cursor_, 0};
+    // Snapshot targets: the area object (viewport holder), the cursor, the
+    // dialog owner, and the minimap's own WorldMapViewModel (owner+ownerView,
+    // resolved by signature on this build and known live for player position).
+    // Pan/zoom may live in any of them on this build.
+    uintptr_t targets[4] = {area, cursor_, 0, 0};
     if (nativeApi && nativeApi->readGameLayout) {
         ERGameLayout layout{};
         if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset)) {
             uintptr_t menu = api->getGameAddresses().csMenuManImp;
             if (menu) {
                 uintptr_t owner = pointer(menu + layout.menuOwnerOffset);
-                if (owner)
+                if (owner) {
                     targets[2] = owner;
+                    if (layout.size >= offsetof(ERGameLayout, ownerViewOffset) + sizeof(layout.ownerViewOffset) && layout.ownerViewOffset)
+                        targets[3] = pointer(owner + layout.ownerViewOffset);
+                }
             }
         }
     }
     constexpr size_t AREA_BYTES = 0x1000, SMALL_BYTES = 0x400;
-    const size_t slotBytes[3] = {AREA_BYTES, SMALL_BYTES, SMALL_BYTES};
-    for (size_t slot = 0; slot < 3; ++slot) {
+    const size_t slotBytes[4] = {AREA_BYTES, SMALL_BYTES, SMALL_BYTES, 0x800};
+    for (size_t slot = 0; slot < 4; ++slot) {
         DiffSnapshot &snap = diffSnapshot_[slot];
         uintptr_t target = targets[slot];
         if (!target || target < 0x10000) {
@@ -359,7 +364,8 @@ void FullscreenMapView::runDiffProbe(uintptr_t area) {
             if (changes) {
                 char header[80];
                 std::snprintf(header, sizeof(header), "fullscreen-map diff slot=%zu(%s) base=%llx changed=%d: %s", slot,
-                              slot == 0 ? "area" : slot == 1 ? "cursor" : "owner", static_cast<unsigned long long>(target), changes, line);
+                              slot == 0 ? "area" : slot == 1 ? "cursor" : slot == 2 ? "owner" : "view", static_cast<unsigned long long>(target),
+                              changes, line);
                 log(header);
             }
         }

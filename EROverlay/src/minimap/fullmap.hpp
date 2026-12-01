@@ -63,7 +63,7 @@ private:
         size_t bytes = 0;
         std::vector<uint8_t> data;
     };
-    DiffSnapshot diffSnapshot_[3];
+    DiffSnapshot diffSnapshot_[4];
     uint64_t nextDiffTick_ = 0;
     void runDiffProbe(uintptr_t area);
     uint64_t nextResolveAttempt_ = 0;
