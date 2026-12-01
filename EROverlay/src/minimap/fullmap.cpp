@@ -65,28 +65,37 @@ bool vtableTypeName(uintptr_t vtable, char (&name)[N]) {
 }
 } // namespace
 
-// Build-independent vtable anchor: walk the game image's .rdata for the
-// WorldMapArea vftable whose RTTI type name matches, then record every
-// candidate so the scan can recognize instances on this exact build.
+// Build-independent vtable anchor: walk the game image for the WorldMapArea
+// vftable whose RTTI type name matches, then record every candidate so the
+// scan can recognize instances on this exact build. The image is chunk-read
+// once (a per-pointer ReadProcessMemory walk over ~64 MiB would take minutes).
 bool FullscreenMapView::buildVtableAnchor() {
     if (vftables_.empty()) {
         if (anchorFailed_)
             return false;
+        constexpr size_t CHUNK = 4u << 20;
         constexpr size_t MAX_CANDIDATES = 16;
-        char name[64]{};
-        for (uintptr_t address = imageBase_; address + 8 <= imageBase_ + imageSize_; address += 8) {
-            uintptr_t vtable = 0;
-            if (!read(address, vtable))
+        std::vector<uint8_t> buffer(CHUNK);
+        for (uintptr_t base = imageBase_; base < imageBase_ + imageSize_; base += CHUNK) {
+            size_t bytes = static_cast<size_t>(std::min<uint64_t>(CHUNK, imageBase_ + imageSize_ - base));
+            if (!readBytes(base, buffer.data(), bytes))
                 break;
-            if (vtable < imageBase_ || vtable >= imageBase_ + imageSize_)
-                continue;
-            if (!vtableTypeName(vtable, name))
-                continue;
-            if (std::strncmp(name, ".?AVWorldMapArea@CS@@", sizeof(name)) == 0) {
-                vftables_.push_back(vtable);
-                if (vftables_.size() >= MAX_CANDIDATES)
-                    break;
+            for (size_t offset = 0; offset + sizeof(uintptr_t) <= bytes; offset += alignof(uintptr_t)) {
+                uintptr_t vtable;
+                std::memcpy(&vtable, buffer.data() + offset, sizeof(vtable));
+                if (vtable < imageBase_ || vtable >= imageBase_ + imageSize_)
+                    continue;
+                char name[64]{};
+                if (!vtableTypeName(vtable, name))
+                    continue;
+                if (std::strncmp(name, ".?AVWorldMapArea@CS@@", sizeof(name)) == 0) {
+                    vftables_.push_back(vtable);
+                    if (vftables_.size() >= MAX_CANDIDATES)
+                        break;
+                }
             }
+            if (vftables_.size() >= MAX_CANDIDATES)
+                break;
         }
         if (vftables_.empty()) {
             anchorFailed_ = true;
