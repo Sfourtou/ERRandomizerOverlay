@@ -4,10 +4,10 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <vector>
-
 #include "fullmap.hpp"
 
 #include "api.h"
@@ -289,22 +289,83 @@ bool FullscreenMapView::readView(FullscreenView &view) {
     view.panY = panY;
     view.zoom = zoom;
     // Calibration probe: the +0x378/+0x37C/+0x380 layout may drift between game
-    // builds (a build showed constant defaults pan=1,-1 zoom=1). Dump the whole
-    // neighborhood once per second so panning/zooming the map reveals which
-    // offsets actually carry the live pan/zoom (they are the changing ones).
+    // builds (a build showed constant defaults pan=1,-1 zoom=1, and the whole
+    // +0x360 block was a constant identity-like matrix). Diff probe instead:
+    // snapshot the area/cursor/owner objects, then every ~2 s log only the
+    // dwords that changed between consecutive snapshots. While the user pans
+    // and zooms, the live viewport fields reveal themselves wherever they live
+    // (fields that tick during idle are noise; pan/zoom are stable when idle).
     uint64_t now = GetTickCount64();
-    if (now >= nextProbeTick_) {
-        nextProbeTick_ = now + 1000; // Once per second while the map is open.
-        float block[12] = {};
-        if (read(area_ + 0x360, block)) {
-            char line[260];
-            std::snprintf(line, sizeof(line), "fullscreen-map probe +0x360: %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f",
-                          block[0], block[1], block[2], block[3], block[4], block[5], block[6], block[7], block[8], block[9], block[10], block[11]);
-            log(line);
-        } else
-            log("fullscreen-map probe read failed");
-    }
+    if (now < nextDiffTick_)
+        return true;
+    nextDiffTick_ = now + 2000;
+    runDiffProbe(area_);
     return true;
+}
+
+// Alternates per-slot snapshots; whenever consecutive snapshots of the same
+// object differ, logs the changed dword offsets (hex dword + float view).
+void FullscreenMapView::runDiffProbe(uintptr_t area) {
+    if (!api)
+        return;
+    // Snapshot targets: the area object (viewport holder), the cursor, and the
+    // dialog owner — pan/zoom may live in any of them on this build.
+    uintptr_t targets[3] = {area, cursor_, 0};
+    if (nativeApi && nativeApi->readGameLayout) {
+        ERGameLayout layout{};
+        if (nativeApi->readGameLayout(&layout) && layout.size >= offsetof(ERGameLayout, menuOwnerOffset) + sizeof(layout.menuOwnerOffset)) {
+            uintptr_t menu = api->getGameAddresses().csMenuManImp;
+            if (menu) {
+                uintptr_t owner = pointer(menu + layout.menuOwnerOffset);
+                if (owner)
+                    targets[2] = owner;
+            }
+        }
+    }
+    constexpr size_t AREA_BYTES = 0x1000, SMALL_BYTES = 0x400;
+    const size_t slotBytes[3] = {AREA_BYTES, SMALL_BYTES, SMALL_BYTES};
+    for (size_t slot = 0; slot < 3; ++slot) {
+        DiffSnapshot &snap = diffSnapshot_[slot];
+        uintptr_t target = targets[slot];
+        if (!target || target < 0x10000) {
+            snap.base = 0;
+            continue;
+        }
+        std::vector<uint8_t> next(slotBytes[slot]);
+        if (!readBytes(target, next.data(), next.size())) {
+            snap.base = 0;
+            continue;
+        }
+        if (snap.base == target && snap.data.size() == next.size()) {
+            // Log only the changed dwords, batched into one bounded line.
+            char line[1024];
+            int written = 0, changes = 0;
+            for (size_t off = 0; off + 4 <= next.size(); off += 4) {
+                uint32_t prev, cur;
+                std::memcpy(&prev, snap.data.data() + off, 4);
+                std::memcpy(&cur, next.data() + off, 4);
+                if (prev == cur)
+                    continue;
+                ++changes;
+                float prevF, curF;
+                std::memcpy(&prevF, &prev, 4);
+                std::memcpy(&curF, &cur, 4);
+                int n = std::snprintf(line + written, sizeof(line) - static_cast<size_t>(written), "%s+0x%zx:%08x(%g>%g)",
+                                      changes > 1 ? " " : "", off, cur, prevF, curF);
+                if (n < 0 || static_cast<size_t>(n) >= sizeof(line) - static_cast<size_t>(written))
+                    break;
+                written += n;
+            }
+            if (changes) {
+                char header[80];
+                std::snprintf(header, sizeof(header), "fullscreen-map diff slot=%zu(%s) base=%llx changed=%d: %s", slot,
+                              slot == 0 ? "area" : slot == 1 ? "cursor" : "owner", static_cast<unsigned long long>(target), changes, line);
+                log(header);
+            }
+        }
+        snap.base = target;
+        snap.data = std::move(next);
+    }
 }
 
 } // namespace er::minimap
