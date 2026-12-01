@@ -334,9 +334,26 @@ void FullscreenMapView::reset() {
 
 bool FullscreenMapView::readView(FullscreenView &view) {
     view = {};
-    if (!api)
+    std::lock_guard lock(publishMutex_);
+    if (!publishedValid_)
         return false;
-    auto valid = [&]() {
+    view.valid = true;
+    view.areaNo = publishedPage_;
+    view.panX = publishedPan_[0];
+    view.panY = publishedPan_[1];
+    view.zoom = publishedZoom_;
+    return true;
+}
+
+// Update-thread entry: all resolve/scan work happens here (~60 Hz), never on
+// the render thread — a multi-second memory scan must not freeze the frame.
+// The render thread only consumes the published snapshot.
+void FullscreenMapView::update() {
+    if (!api)
+        return;
+    FullscreenView view;
+    view.areaNo = -1;
+    auto refresh = [&]() {
         if (!area_)
             return false;
         int32_t page = -1;
@@ -350,29 +367,36 @@ bool FullscreenMapView::readView(FullscreenView &view) {
         view.zoom = zoom;
         return true;
     };
-    if (valid())
-        return true;
-    // Re-resolve when the dialog was replaced (every map open) or the area
-    // read went stale. Roots are tried first, then the scan.
-    if (!resolve())
-        return false;
-    if (!valid()) {
-        if (viewReadFailures_ < 5) {
-            ++viewReadFailures_;
-            char line[160];
-            std::snprintf(line, sizeof(line), "fullscreen-map viewport read rejected: area=%llx dialog=%llx", static_cast<unsigned long long>(area_),
-                          static_cast<unsigned long long>(dialog_));
-            log(line);
+    if (!refresh()) {
+        // Re-resolve when the dialog was replaced (every map open) or the
+        // area read went stale. Roots are tried first, then the scan.
+        if (!resolve())
+            view.valid = false;
+        else if (!refresh()) {
+            if (viewReadFailures_ < 5) {
+                ++viewReadFailures_;
+                char line[160];
+                std::snprintf(line, sizeof(line), "fullscreen-map viewport read rejected: area=%llx dialog=%llx", static_cast<unsigned long long>(area_),
+                              static_cast<unsigned long long>(dialog_));
+                log(line);
+            }
+            reset();
         }
-        return reset(), false;
     }
     // Bounded post-resolution diagnostics: diff the live area and its dialog
     // root for ~14 s (7 probes) so layout drift on this build shows up early.
-    if (GetTickCount64() - resolutionTick_ <= 14000 && GetTickCount64() >= nextDiffTick_) {
+    if (view.valid && resolutionTick_ && GetTickCount64() - resolutionTick_ <= 14000 && GetTickCount64() >= nextDiffTick_) {
         nextDiffTick_ = GetTickCount64() + 2000;
         runDiffProbe(area_, dialog_);
     }
-    return true;
+    std::lock_guard lock(publishMutex_);
+    publishedValid_ = view.valid;
+    if (view.valid) {
+        publishedPage_ = view.areaNo;
+        publishedPan_[0] = view.panX;
+        publishedPan_[1] = view.panY;
+        publishedZoom_ = view.zoom;
+    }
 }
 
 // Diagnostic: snapshot the area and dialog objects; log only the dwords that

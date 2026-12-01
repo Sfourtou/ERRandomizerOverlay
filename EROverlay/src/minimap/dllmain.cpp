@@ -1,4 +1,5 @@
 #include "data.hpp"
+#include "fullmap.hpp"
 #include "goblins.hpp"
 #include "render.hpp"
 #include "resources.hpp"
@@ -27,6 +28,7 @@ int init(EROverlayAPI *erOverlayAPI) {
 void update() {
     er::minimap::gResources.update();
     er::minimap::gData.update();
+    er::minimap::gFullscreenMap.update();
 }
 
 static er::minimap::Renderer *renderer = nullptr;

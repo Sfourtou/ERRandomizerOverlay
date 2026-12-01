@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,10 @@ public:
     // never resolved or went stale. Returns a bounded, validated view or an
     // invalid one.
     bool readView(FullscreenView &view);
+    // Resolve/scan work runs here — the plugin update thread (~60 Hz) — never
+    // on the render thread: a multi-second memory scan must not freeze the
+    // game's frame. readView() on the render thread only consumes the result.
+    void update();
 
 private:
     struct DiffSnapshot {
@@ -67,6 +73,13 @@ private:
     // Diagnostic: bounded diff dump of the live area and dialog root right
     // after resolution, to catch per-build layout drift early.
     void runDiffProbe(uintptr_t area, uintptr_t dialog);
+
+    // Result published to the render thread by update(); guarded read.
+    std::mutex publishMutex_;
+    int32_t publishedPage_ = -1;
+    float publishedPan_[2] = {};
+    float publishedZoom_ = 0;
+    bool publishedValid_ = false;
 
     uintptr_t area_ = 0;
     uintptr_t dialog_ = 0;
