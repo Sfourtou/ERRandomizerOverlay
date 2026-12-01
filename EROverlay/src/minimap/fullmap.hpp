@@ -9,6 +9,17 @@
 
 namespace er::minimap {
 
+// Forward-declared in this header's namespace; the AOB-hook primary path
+// publishes the live CS::WorldMapArea pointer per frame from the game's own
+// hover/update call (r8 = dialogBase + 0x27D8, per ERR-MapForGoblins-DLL).
+struct FullscreenHookState {
+    std::atomic<uintptr_t> liveArea{0};      // Area pointer published by the detour.
+    std::atomic<uint64_t> lastHookMs{0};     // Detour heartbeat (map-open gate).
+    std::atomic<bool> installed{false};      // Hook create/enable succeeded.
+    std::atomic<bool> patternFailed{false};  // AOB not found in this build.
+};
+FullscreenHookState *fullscreenHook();
+
 // Fullscreen world-map viewport state, resolved from the game's live
 // CS::WorldMapArea. Object layout per ERR-MapForGoblins-DLL (MIT), by
 // VirusAlex (live-confirmed): pan/zoom/visible-rect live on the area hanging
@@ -39,12 +50,17 @@ public:
     // never resolved or went stale. Returns a bounded, validated view or an
     // invalid one.
     bool readView(FullscreenView &view);
-    // Resolve/scan work runs here — the plugin update thread (~60 Hz) — never
-    // on the render thread: a multi-second memory scan must not freeze the
-    // game's frame. readView() on the render thread only consumes the result.
+    // Resolve/scan/hook-install work runs here — the plugin update thread
+    // (~60 Hz) — never on the render thread: a multi-second memory scan must
+    // not freeze the game's frame. readView() on the render thread only
+    // consumes the result.
     void update();
 
 private:
+    // Primary resolution: hook the game's per-frame map hover call (unique
+    // 57-byte prologue AOB, MapForGoblins' anchor); its r8 is the live
+    // WorldMapArea (dialogBase+0x27D8) every frame while the map is open.
+    bool installHook();
     struct DiffSnapshot {
         uintptr_t base = 0; // Object address; 0 = slot unused.
         std::vector<uint8_t> data;

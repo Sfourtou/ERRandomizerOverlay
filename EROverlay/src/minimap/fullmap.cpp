@@ -2,6 +2,8 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <MinHook.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -15,6 +17,7 @@
 
 #include "api.h"
 #include "resources.hpp"
+#include "../util/signature.hpp"
 
 extern EROverlayAPI *api;
 
@@ -30,6 +33,26 @@ constexpr float MARKER_SPACE = 10496.f; // Static full-map canvas rect at +0x350
 constexpr float RECT_TOLERANCE = 1.f;
 constexpr float PAGE_TOLERANCE = 16.f;
 constexpr size_t DIALOG_BYTES = 0x4000; // Dialog object extents (area at +0x27D8).
+constexpr uint64_t HOOK_FRESH_MS = 300; // Detour heartbeat: map open window.
+
+// Per-frame map hover/update call (MapForGoblins' unique 57-byte prologue
+// AOB, used verbatim with permission under MIT). __fastcall: rcx = PlaceName
+// panel, rdx = focused pin (may be null), r8 = live WorldMapArea =
+// dialogBase + 0x27D8. Fires only while the map is open — the heartbeat
+// gates map-open state without any state byte.
+using MapHoverFn = void *(*)(void *, void *, void *);
+MapHoverFn gOriginalHover = nullptr;
+std::atomic<uintptr_t> gLiveArea{0};
+std::atomic<uint64_t> gLastHookMs{0};
+
+void *mapHoverDetour(void *panel, void *item, void *mapArea) {
+    gLastHookMs.store(GetTickCount64(), std::memory_order_relaxed);
+    gLiveArea.store(reinterpret_cast<uintptr_t>(mapArea), std::memory_order_relaxed);
+    return gOriginalHover(panel, item, mapArea);
+}
+
+FullscreenHookState gHookState;
+FullscreenHookState *fullscreenHook() { return &gHookState; }
 
 bool readBytes(uintptr_t address, void *value, size_t bytes) {
     SIZE_T copied = 0;
@@ -206,7 +229,7 @@ bool FullscreenMapView::resolveScan() {
     if (!imageBase_ || !imageSize_ || !buildVtableAnchor())
         return false;
     constexpr size_t CHUNK = 1u << 20;
-    constexpr size_t BUDGET = 1u << 30; // Bytes scanned per attempt (1 GiB).
+    constexpr size_t BUDGET = 256u << 20; // Bytes scanned per attempt (256 MiB, resumable).
     size_t scanned = 0;
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
@@ -294,13 +317,69 @@ bool FullscreenMapView::select() {
     return area_ != 0;
 }
 
+// Primary resolution: locate the per-frame map hover call by its unique
+// 57-byte prologue and hook it with MinHook. Its r8 hands us the live
+// WorldMapArea every frame the map is open — no memory scan, no template
+// ambiguity, build-independent as long as the prologue survives.
+bool FullscreenMapView::installHook() {
+    if (gHookState.installed.load(std::memory_order_acquire))
+        return true;
+    if (gHookState.patternFailed.load(std::memory_order_acquire))
+        return false;
+    static const util::Signature hoverPattern("40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00 48 C7 45 B7 FE FF FF FF 48 89 9C 24 08 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 1F 49 8B F8");
+    auto target = hoverPattern.scan();
+    if (!target) {
+        gHookState.patternFailed.store(true, std::memory_order_release);
+        log("fullscreen-map hover AOB not found in this build");
+        return false;
+    }
+    if (MH_Initialize() != MH_OK && MH_Initialize() != MH_ERROR_ALREADY_INITIALIZED) {
+        gHookState.patternFailed.store(true, std::memory_order_release);
+        return false;
+    }
+    if (MH_CreateHook(target.as<void *>(), reinterpret_cast<void *>(&mapHoverDetour), reinterpret_cast<void **>(&gOriginalHover)) != MH_OK ||
+        MH_EnableHook(target.as<void *>()) != MH_OK) {
+        gHookState.patternFailed.store(true, std::memory_order_release);
+        log("fullscreen-map hover hook install failed");
+        return false;
+    }
+    gHookState.installed.store(true, std::memory_order_release);
+    char line[128];
+    std::snprintf(line, sizeof(line), "fullscreen-map hover hook installed at +%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target.as<void *>()) - imageBase_));
+    log(line);
+    return true;
+}
+
 bool FullscreenMapView::resolve() {
     if (!api)
         return false;
     if (GetTickCount64() < nextResolveAttempt_)
         return false;
     nextResolveAttempt_ = GetTickCount64() + 2000;
-    if (!parseImage() || !buildVtableAnchor())
+    if (!parseImage())
+        return false;
+    // Primary: the per-frame hover hook publishes the live area directly.
+    if (installHook()) {
+        auto hookFresh = GetTickCount64() - gLastHookMs.load(std::memory_order_relaxed) <= HOOK_FRESH_MS;
+        auto hooked = gLiveArea.load(std::memory_order_relaxed);
+        if (hooked && hookFresh && validateArea(hooked) && looksLive(hooked, false)) {
+            dialog_ = hooked - 0x27D8;
+            area_ = hooked;
+            candidates_.clear();
+            resolvedByRoots_ = true;
+            resolutionTick_ = GetTickCount64();
+            if (!loggedResolution_) {
+                loggedResolution_ = true;
+                log("fullscreen-map area resolved (per-frame hover hook)");
+            }
+            return true;
+        }
+        // Hook installed but not firing (map closed): nothing to do until it
+        // opens — do not burn the scan budget while the map is closed.
+        if (gHookState.installed.load(std::memory_order_acquire))
+            return false;
+    }
+    if (!buildVtableAnchor())
         return false;
     bool ok = resolveRoots(api->getGameAddresses().csMenuManImp);
     if (!ok)

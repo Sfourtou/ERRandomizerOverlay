@@ -21,4 +21,4 @@ add_project(minimap SHARED
     OUTPUT_NAME Minimap
 )
 
-target_link_libraries(${PROJECT_NAME} EROverlayDLL xmllite shlwapi)
+target_link_libraries(${PROJECT_NAME} EROverlayDLL xmllite shlwapi minhook Pattern16)
