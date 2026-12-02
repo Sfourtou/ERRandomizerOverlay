@@ -1,3 +1,4 @@
+#include "chestinject.hpp"
 #include "data.hpp"
 #include "fullmap.hpp"
 #include "goblins.hpp"
@@ -35,6 +36,7 @@ void update() {
     er::minimap::gResources.update();
     er::minimap::gData.update();
     er::minimap::gFullscreenMap.update();
+    er::minimap::gChestInjector.update();
 }
 
 static er::minimap::Renderer *renderer = nullptr;

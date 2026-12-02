@@ -153,6 +153,7 @@ const EROverlayNativeAPI *getEROverlayNativeAPI(uint32_t version) {
         [](ERMapState *state) { return state && er::gGameFiles && er::gGameFiles->readMapState(*state); },
         [](void *offscreen) { return er::gD3DRenderer && er::gD3DRenderer->BeginOffscreen(static_cast<er::OffscreenContext *>(offscreen)); },
         [](uint32_t group) -> uintptr_t { return er::gGameFiles ? er::gGameFiles->findParamTable(group) : 0; },
+        [](uint32_t group) -> uintptr_t { return er::gGameFiles ? er::gGameFiles->findParamResCap(group) : 0; },
         er::util::nativeLogEnabled() ? +[](const char *message) { if (message) er::util::nativeLog("%s", message); } : nullptr,
         [](uint32_t id) { return er::gGameFiles && er::gGameFiles->readEventFlag(id); },
         [](ERGameLayout *layout) { return layout && er::gGameFiles && er::gGameFiles->readGameLayout(*layout); },

@@ -96,10 +96,27 @@ using MapConversionCache = std::map<std::pair<uintptr_t, uint32_t>, MapConversio
 
 class Data {
 public:
+    struct ChestEntry {
+        uint32_t lotId = 0;
+        uint32_t flagId = 0;
+        uint32_t rawMapId = 0;
+        float x = 0, z = 0;
+    };
     void setShowOthers(bool show) { showOthers_.store(show, std::memory_order_relaxed); }
     void setShowChests(bool show) { showChests_.store(show, std::memory_order_relaxed); }
     void update();
     [[nodiscard]] MapSnapshot snapshot() const;
+    // Update-thread accessors for the chest injector (one-time consumer).
+    [[nodiscard]] const std::vector<ChestEntry> &chests() const { return chests_; }
+    [[nodiscard]] uint32_t lotFlag(uint32_t lotId) const {
+        auto it = lotFlags_.find(lotId);
+        return it == lotFlags_.end() ? 0 : it->second;
+    }
+    // Test-only seam: seed the dataset directly (offline verify harness).
+    void testSetChests(std::vector<ChestEntry> chests, std::unordered_map<uint32_t, uint32_t> lotFlags) {
+        chests_ = std::move(chests);
+        lotFlags_ = std::move(lotFlags);
+    }
 
 private:
     mutable std::mutex mutex_;
@@ -113,12 +130,6 @@ private:
     bool collectedChests_ = false;
     bool chestsFailed_ = false;
     int chestIconRetries_ = 0;
-    struct ChestEntry {
-        uint32_t lotId = 0;
-        uint32_t flagId = 0;
-        uint32_t rawMapId = 0;
-        float x = 0, z = 0;
-    };
     std::vector<ChestEntry> chests_;
     std::unordered_map<uint32_t, uint32_t> lotFlags_; // Resolved lot id -> live grant flag.
     const void *lotTables_[2] = {nullptr, nullptr}; // ItemLotParam_map/_enemy, resolved lazily.

@@ -96,6 +96,11 @@ typedef struct {
     bool (*readMapState)(ERMapState *state);
     bool (*beginOffscreen)(void *offscreen);
     uintptr_t (*findParamTable)(uint32_t repositoryGroup);
+    // Appended to version 1. Returns the param rescap for the repository
+    // group (the object holding the file pointer at +0x80 and file size at
+    // +0x78); 0 when unavailable or the group is not exposed. Consumers must
+    // validate the rescap's file header before writing anything.
+    uintptr_t (*findParamResCap)(uint32_t repositoryGroup);
     // Optional sink: nullptr when the diagnostic log file is disabled.
     void (*log)(const char *message);
     bool (*readEventFlag)(uint32_t id);

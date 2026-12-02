@@ -593,6 +593,10 @@ void Data::update() {
     size_t pointStart = decorations->size();
     size_t pointRows =
         rows<WorldMapPointParam>(87, offsetof(WorldMapPointParam, posZ_forDistViewMark) + sizeof(float), [&](uint64_t id, const WorldMapPointParam &row, size_t size) {
+            // Our own injected chest rows are drawn by the ENGINE on the native
+            // map; the corner minimap must not double-draw them.
+            if (id >= 950000)
+                return;
             // NPC pins and the low-ID points used by map mods have a separate
             // switch. Other points, including quest pins (87/88), stay landmarks.
             const bool other = id < 78500 || row.iconId == 80;

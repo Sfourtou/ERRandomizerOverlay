@@ -22,6 +22,9 @@ public:
     [[nodiscard]] bool readMapState(ERMapState &state);
     [[nodiscard]] bool readDisplayState(ERDisplayState &state) const;
     [[nodiscard]] uintptr_t findParamTable(uint32_t group) const;
+    // Rescap for the group: the object whose +0x80 is the param file pointer
+    // and +0x78 the file size. Same chain as findParamTable, one hop earlier.
+    [[nodiscard]] uintptr_t findParamResCap(uint32_t group) const;
     [[nodiscard]] bool readEventFlag(uint32_t id) const;
     [[nodiscard]] bool readGameLayout(ERGameLayout &layout) const;
 

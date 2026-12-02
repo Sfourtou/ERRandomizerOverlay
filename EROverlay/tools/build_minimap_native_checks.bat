@@ -15,6 +15,8 @@ cl /nologo /std:c++latest /utf-8 /EHsc /O2 /MD /Isrc /Ideps\nlohmann_json\includ
 if errorlevel 1 goto :failed
 cl /nologo /std:c++latest /utf-8 /EHsc /O2 /MD /Isrc tools\minimap_map_verify.cpp src\minimap\data.cpp src\minimap\goblins.cpp src\util\mapstate.cpp src\minimap\resources.cpp src\minimap\runtimeicons.cpp src\minimap\gfx.cpp src\util\assets.cpp /Fo:build\native-checks\ /Fe:build\native-checks\minimap_map_verify.exe /link xmllite.lib shlwapi.lib
 if errorlevel 1 goto :failed
+cl /nologo /std:c++latest /utf-8 /EHsc /O2 /MD /Isrc tools\minimap_chestinject_verify.cpp src\minimap\chestinject.cpp /Fo:build\native-checks\ /Fe:build\native-checks\minimap_chestinject_verify.exe
+if errorlevel 1 goto :failed
 cl /nologo /std:c++latest /utf-8 /EHsc /O2 /MD /Isrc /Ideps\imgui tools\minimap_death_render_verify.cpp src\minimap\render.cpp src\minimap\settings.cpp src\minimap\data.cpp src\minimap\goblins.cpp src\util\mapstate.cpp src\minimap\resources.cpp src\minimap\runtimeicons.cpp src\minimap\gfx.cpp src\util\assets.cpp /Fo:build\native-checks\ /Fe:build\native-checks\minimap_death_render_verify.exe /link build\native\deps\imgui\Release\imgui.lib xmllite.lib shlwapi.lib
 if errorlevel 1 goto :failed
 cl /nologo /std:c++latest /utf-8 /EHsc /O2 /MD /Isrc /Ideps\imgui tools\minimap_marker_render_verify.cpp src\minimap\render.cpp src\minimap\settings.cpp src\minimap\data.cpp src\minimap\goblins.cpp src\util\mapstate.cpp src\minimap\resources.cpp src\minimap\runtimeicons.cpp src\minimap\gfx.cpp src\util\assets.cpp /Fo:build\native-checks\ /Fe:build\native-checks\minimap_marker_render_verify.exe /link build\native\deps\imgui\Release\imgui.lib xmllite.lib shlwapi.lib

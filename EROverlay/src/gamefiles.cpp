@@ -408,6 +408,13 @@ uintptr_t GameFiles::findParamTable(uint32_t group) const {
     auto cap = entry ? pointer(entry + 0x80) : 0;
     return cap ? pointer(cap + 0x80) : 0;
 }
+uintptr_t GameFiles::findParamResCap(uint32_t group) const {
+    if (!compatible() || (group != 43 && group != 87 && group != 88 && group != 141) || group >= impl_->bindings.layout.repositoryGroups)
+        return 0;
+    auto repository = pointer(impl_->base + impl_->bindings.repository);
+    auto entry = repository ? pointer(repository + 0x88 + group * 72) : 0;
+    return entry ? pointer(entry + 0x80) : 0;
+}
 bool GameFiles::readEventFlag(uint32_t id) const {
     if (!compatible() || id == UINT32_MAX)
         return false;

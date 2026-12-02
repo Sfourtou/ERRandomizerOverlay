@@ -1,5 +1,6 @@
 add_project(minimap SHARED
     dllmain.cpp
+    chestinject.cpp chestinject.hpp
     data.cpp data.hpp
     render.cpp render.hpp
     settings.cpp settings.hpp
